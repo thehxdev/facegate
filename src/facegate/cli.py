@@ -80,6 +80,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run without displaying GUI preview window.",
     )
+    reg_parser.add_argument(
+        "--flip",
+        nargs="?",
+        const="horizontal",
+        choices=["horizontal", "vertical", "both"],
+        default=None,
+        help="Flip video stream frames ('horizontal', 'vertical', 'both'). Defaults to 'horizontal' if flag is present.",
+    )
+    reg_parser.add_argument(
+        "--mirror",
+        action="store_true",
+        help="Mirror (flip horizontally) the webcam stream. Shortcut for '--flip horizontal'.",
+    )
 
     # 2. Recognize subcommand
     rec_parser = subparsers.add_parser(
@@ -140,6 +153,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--headless",
         action="store_true",
         help="Run without displaying GUI preview window.",
+    )
+    rec_parser.add_argument(
+        "--flip",
+        nargs="?",
+        const="horizontal",
+        choices=["horizontal", "vertical", "both"],
+        default=None,
+        help="Flip video stream frames ('horizontal', 'vertical', 'both'). Defaults to 'horizontal' if flag is present.",
+    )
+    rec_parser.add_argument(
+        "--mirror",
+        action="store_true",
+        help="Mirror (flip horizontally) the webcam stream. Shortcut for '--flip horizontal'.",
     )
 
     # 3. List subcommand
@@ -217,8 +243,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         service = FaceGateService(db=db, engine=engine)
 
+        flip_arg = (
+            "horizontal"
+            if getattr(args, "mirror", False) and not getattr(args, "flip", None)
+            else getattr(args, "flip", None)
+        )
+
         try:
-            with VideoCaptureStream(device_index=args.camera) as stream:
+            with VideoCaptureStream(
+                device_index=args.camera, flip_mode=flip_arg
+            ) as stream:
                 if args.command == "register":
                     service.register(
                         name=args.name,

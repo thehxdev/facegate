@@ -81,6 +81,11 @@ uv run facegate register --name "Hossein"
 # Custom camera index or sample count
 uv run facegate register --name "Hossein" --camera 0 --samples 5
 
+# Mirror / flip video horizontally (fixes mirrored webcams):
+uv run facegate register --name "Hossein" --mirror
+# Or with explicit flip direction ('horizontal', 'vertical', 'both'):
+uv run facegate register --name "Hossein" --flip horizontal
+
 # Headless mode (no GUI preview)
 uv run facegate register --name "Hossein" --headless
 ```
@@ -104,7 +109,12 @@ uv run facegate recognize --threshold 0.50
 
 # Run with legacy OpenCV SFace 128-d backend:
 uv run facegate recognize --backend opencv
+
+# Mirror / flip video stream horizontally:
+uv run facegate recognize --mirror
 ```
+
+> **Live Preview Controls**: During GUI preview in either `register` or `recognize`, press **`m`** or **`f`** to toggle mirror flip live, or **`q`** / **ESC** to exit.
 
 Output format upon match:
 ```text

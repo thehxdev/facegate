@@ -114,3 +114,27 @@ def test_service_recognize_empty_db(in_memory_db, mock_engine):
     )
 
     assert count == 0
+
+
+def test_service_live_mirror_toggle(in_memory_db, mock_engine, monkeypatch):
+    service = FaceGateService(db=in_memory_db, engine=mock_engine)
+    dummy_frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    stream = MockCaptureStream(frames=[dummy_frame, dummy_frame])
+
+    # Simulate pressing 'm' on frame 1, then 'q' on frame 2
+    keys = iter([ord("m"), ord("q")])
+    monkeypatch.setattr("cv2.imshow", lambda *args, **kwargs: None)
+    monkeypatch.setattr("cv2.destroyWindow", lambda *args, **kwargs: None)
+    monkeypatch.setattr("cv2.waitKey", lambda *args, **kwargs: next(keys))
+
+    assert stream.flip_mode is None
+    with pytest.raises(KeyboardInterrupt):
+        service.register(
+            name="Hossein",
+            stream=stream,
+            samples_needed=5,
+            show_preview=True,
+        )
+
+    # Key 'm' was handled and toggled flip_mode to 1
+    assert stream.flip_mode == 1

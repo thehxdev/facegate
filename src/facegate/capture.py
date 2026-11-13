@@ -5,8 +5,43 @@ import cv2
 import numpy as np
 
 
+def parse_flip_mode(val: Optional[int | str | bool]) -> Optional[int]:
+    """Parse flip mode into OpenCV flip code (1: horizontal, 0: vertical, -1: both) or None."""
+    if val is None or val is False:
+        return None
+    if val is True:
+        return 1
+    if isinstance(val, int):
+        if val in (1, 0, -1):
+            return val
+        raise ValueError(f"Invalid integer flip mode: {val}. Expected 1, 0, or -1.")
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("none", ""):
+            return None
+        if v in ("1", "horizontal", "h"):
+            return 1
+        if v in ("0", "vertical", "v"):
+            return 0
+        if v in ("-1", "both", "hv"):
+            return -1
+        raise ValueError(
+            f"Invalid flip mode '{val}'. Expected 'horizontal' (1), 'vertical' (0), 'both' (-1), or 'none'."
+        )
+    raise ValueError(f"Unexpected type for flip mode: {type(val).__name__}")
+
+
 class BaseCaptureStream(ABC):
     """Abstract base class for video capture streams."""
+
+    flip_mode: Optional[int] = None
+
+    def toggle_horizontal_flip(self) -> None:
+        """Toggle horizontal flip (switches between 1 and None)."""
+        if self.flip_mode == 1:
+            self.flip_mode = None
+        else:
+            self.flip_mode = 1
 
     @abstractmethod
     def stream_frames(self, max_frames: Optional[int] = None) -> Iterator[np.ndarray]:
@@ -33,10 +68,12 @@ class VideoCaptureStream(BaseCaptureStream):
         device_index: int | str = 0,
         width: Optional[int] = 640,
         height: Optional[int] = 480,
+        flip_mode: Optional[int | str | bool] = None,
     ) -> None:
         self.device_index = device_index
         self.width = width
         self.height = height
+        self.flip_mode = parse_flip_mode(flip_mode)
         self._cap: Optional[cv2.VideoCapture] = None
         self._open()
 
@@ -68,6 +105,9 @@ class VideoCaptureStream(BaseCaptureStream):
             if not ret or frame is None:
                 break
 
+            if self.flip_mode is not None:
+                frame = cv2.flip(frame, self.flip_mode)
+
             yield frame
             count += 1
 
@@ -85,9 +125,11 @@ class MockCaptureStream(BaseCaptureStream):
         self,
         frames: Optional[Sequence[np.ndarray]] = None,
         single_frame: Optional[np.ndarray] = None,
+        flip_mode: Optional[int | str | bool] = None,
     ) -> None:
         self.frames = list(frames) if frames is not None else None
         self.single_frame = single_frame
+        self.flip_mode = parse_flip_mode(flip_mode)
         self._closed = False
 
     def stream_frames(self, max_frames: Optional[int] = None) -> Iterator[np.ndarray]:
@@ -98,13 +140,19 @@ class MockCaptureStream(BaseCaptureStream):
                     break
                 if max_frames is not None and count >= max_frames:
                     break
-                yield frame.copy()
+                out = frame.copy()
+                if self.flip_mode is not None:
+                    out = cv2.flip(out, self.flip_mode)
+                yield out
                 count += 1
         elif self.single_frame is not None:
             while not self._closed:
                 if max_frames is not None and count >= max_frames:
                     break
-                yield self.single_frame.copy()
+                out = self.single_frame.copy()
+                if self.flip_mode is not None:
+                    out = cv2.flip(out, self.flip_mode)
+                yield out
                 count += 1
 
     def close(self) -> None:

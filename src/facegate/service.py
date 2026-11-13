@@ -36,6 +36,8 @@ class FaceGateService:
         device_name = getattr(self.engine, "active_device", "CPU")
         print(f"[*] Active device: {device_name}")
         print(f"[*] Look at the camera. Collecting {samples_needed} face sample(s)...")
+        if show_preview:
+            print("[*] Preview controls: 'm' / 'f' to toggle mirror flip, 'q' / ESC to cancel.")
 
         preview_active = False
         try:
@@ -79,6 +81,11 @@ class FaceGateService:
                     if key in (ord("q"), ord("Q"), 27):  # 'q' or ESC
                         print("\n[!] Enrollment cancelled by user.")
                         raise KeyboardInterrupt("Enrollment cancelled by user.")
+                    elif key in (ord("m"), ord("M"), ord("f"), ord("F")):
+                        if hasattr(stream, "toggle_horizontal_flip"):
+                            stream.toggle_horizontal_flip()
+                            state = "ON" if getattr(stream, "flip_mode", None) == 1 else "OFF"
+                            print(f"[*] Mirror flip toggled: {state}")
 
                 if len(collected_embeddings) >= samples_needed:
                     break
@@ -158,7 +165,10 @@ class FaceGateService:
         print(f"[*] Active device: {device_name}")
         print(f"[*] Known database identities: {len(candidates)}")
         print(f"[*] Match threshold (cosine similarity): {effective_threshold:.3f}")
-        print("[*] Press 'q' or ESC in preview window to exit.\n")
+        if show_preview:
+            print("[*] Controls: 'm' / 'f' to toggle mirror flip, 'q' / ESC to exit.\n")
+        else:
+            print("[*] Running in headless mode.\n")
 
         match_count = 0
         preview_active = False
@@ -215,6 +225,11 @@ class FaceGateService:
                     if key in (ord("q"), ord("Q"), 27):
                         print("\n[*] Recognition stopped by user.")
                         break
+                    elif key in (ord("m"), ord("M"), ord("f"), ord("F")):
+                        if hasattr(stream, "toggle_horizontal_flip"):
+                            stream.toggle_horizontal_flip()
+                            state = "ON" if getattr(stream, "flip_mode", None) == 1 else "OFF"
+                            print(f"[*] Mirror flip toggled: {state}")
 
                 if once and frame_had_match:
                     print("[*] Single-match mode completed.")
