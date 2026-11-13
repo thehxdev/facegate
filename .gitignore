@@ -1,0 +1,29 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv/
+
+# Database and runtime data
+*.db
+*.db-wal
+*.db-shm
+
+# Caches & test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+*.tmp
+
+# Large binary model weights
+models/
+*.onnx
+
+# Task prompt scratch files
+prompt.txt

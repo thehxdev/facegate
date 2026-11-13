@@ -1,0 +1,30 @@
+[project]
+name = "facegate"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "insightface>=2.1",
+    "numpy>=2.4.6",
+    "onnxruntime>=1.32.0",
+    "opencv-python>=5.0.0.93",
+]
+
+[project.scripts]
+facegate = "facegate:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore::FutureWarning:insightface.*",
+]
+
