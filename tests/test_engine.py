@@ -142,3 +142,15 @@ def test_opencv_fallback_backend():
     emb = opencv_engine.extract_embedding(frame, face)
     assert emb.shape == (128,)
     assert emb.dtype == np.float32
+
+
+def test_face_engine_device_selection_cpu():
+    engine = FaceEngine(backend="insightface", device="cpu", min_confidence=0.5)
+    assert engine.providers == ["CPUExecutionProvider"]
+    assert "CPU" in engine.active_device
+
+
+def test_face_engine_device_selection_auto():
+    engine = FaceEngine(backend="insightface", device="auto", min_confidence=0.5)
+    assert len(engine.providers) > 0
+    assert engine.active_device != "Unknown"

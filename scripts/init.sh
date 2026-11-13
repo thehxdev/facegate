@@ -15,15 +15,18 @@ fi
 echo "[1/4] Syncing virtual environment and dependencies with uv..."
 uv sync
 
-echo "[2/4] Verifying and warming up face recognition models..."
+echo "[2/4] Verifying and warming up face recognition models (CPU & GPU)..."
 uv run python -c "
-import insightface
-from insightface.app import FaceAnalysis
+from facegate.cuda_utils import resolve_execution_providers, get_active_device_name
+from facegate.engine import FaceEngine
 
-print('Loading InsightFace buffalo_l (ResNet-50 ArcFace + SCRFD 10G)...')
-app = FaceAnalysis(name='buffalo_l', providers=['CPUExecutionProvider'], allowed_modules=['detection', 'recognition'])
-app.prepare(ctx_id=0, det_size=(640, 640))
-print('[+] InsightFace buffalo_l models verified successfully.')
+providers_auto = resolve_execution_providers('auto')
+device_desc = get_active_device_name(providers_auto)
+print(f'Detected hardware execution provider: {device_desc}')
+
+print('Initializing FaceEngine (buffalo_l ResNet-50 ArcFace + SCRFD 10G)...')
+engine = FaceEngine(device='auto')
+print(f'[+] FaceGate engine initialized successfully on: {engine.active_device}')
 "
 
 echo "[3/4] Running automated test suite..."
@@ -32,7 +35,8 @@ uv run pytest -v
 echo "[4/4] Setup complete!"
 echo "=================================================="
 echo "Ready to use FaceGate. Quick start:"
-echo "  1. Enroll user:      uv run facegate register --name \"<NAME>\""
-echo "  2. Recognize stream: uv run facegate recognize"
-echo "  3. List identities:  uv run facegate list"
+echo "  1. Enroll user (GPU):   uv run facegate register --name \"<NAME>\" --device gpu"
+echo "  2. Enroll user (CPU):   uv run facegate register --name \"<NAME>\" --device cpu"
+echo "  3. Recognize stream:    uv run facegate recognize --device auto"
+echo "  4. List identities:     uv run facegate list"
 echo "=================================================="

@@ -70,6 +70,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recognition engine backend (default: insightface).",
     )
     reg_parser.add_argument(
+        "--device",
+        choices=["auto", "cpu", "gpu"],
+        default="auto",
+        help="Inference hardware device ('auto', 'cpu', 'gpu') (default: auto).",
+    )
+    reg_parser.add_argument(
         "--headless",
         action="store_true",
         help="Run without displaying GUI preview window.",
@@ -112,6 +118,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["insightface", "opencv"],
         default="insightface",
         help="Recognition engine backend (default: insightface).",
+    )
+    rec_parser.add_argument(
+        "--device",
+        choices=["auto", "cpu", "gpu"],
+        default="auto",
+        help="Inference hardware device ('auto', 'cpu', 'gpu') (default: auto).",
     )
     rec_parser.add_argument(
         "--once",
@@ -198,7 +210,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 return 1
 
         # Both register and recognize need FaceEngine and VideoCaptureStream
-        engine = FaceEngine(backend=args.backend, min_confidence=args.min_confidence)
+        engine = FaceEngine(
+            backend=args.backend,
+            device=args.device,
+            min_confidence=args.min_confidence,
+        )
         service = FaceGateService(db=db, engine=engine)
 
         try:

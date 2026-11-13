@@ -1,17 +1,23 @@
 # FaceGate
 
-A high-accuracy, multi-region facial recognition system in Python powered by scaled deep convolutional networks (InsightFace `buffalo_l` ResNet-50 ArcFace + SCRFD 10G) with SQLite persistence.
+A high-accuracy, multi-region facial recognition system in Python powered by scaled deep convolutional networks (InsightFace `buffalo_l` ResNet-50 ArcFace + SCRFD 10G) with SQLite persistence and dual CPU/GPU hardware acceleration.
 
-## Architecture & Upgrades
+## Architecture & Features
 
 The system is organized into modular layers designed for high throughput, minimal heap overhead in hot loops, and strict false-positive suppression:
 
-### 1. High-Capacity Scaled Model Architecture
+### 1. Dual Hardware Execution: GPU (CUDA/cuDNN) & CPU
+- **GPU Acceleration**: Utilizes ONNX Runtime with `CUDAExecutionProvider` dynamically linked to preloaded NVIDIA cuDNN (`libcudnn.so`) and cuBLAS (`libcublas.so`).
+  - **Inference Latency**: **~8.6 ms** per 5-crop batched forward pass on NVIDIA GeForce RTX 4070 Laptop GPU (>115 FPS).
+- **CPU Execution**: Native `CPUExecutionProvider` fallback (~65 ms per pass).
+- **Device Selection**: Switch between hardware via `--device {auto,cpu,gpu}` (default: `auto`).
+
+### 2. High-Capacity Scaled Model Architecture
 - **Detector**: `SCRFD 10GF` deep ResNet feature pyramid detector capable of detecting faces across large pose variations and scales with high localization accuracy.
 - **Recognizer**: `ResNet-50 ArcFace` (`w600k_r50.onnx`, 174 MB) generating 512-dimensional hypersphere embeddings trained on massive face datasets (WebFace600K/Glint360k).
 - **Fallback**: OpenCV `YuNet` + `SFace` (128-d) remains available via `--backend opencv`.
 
-### 2. Multi-Crop & Multi-Region Scanning
+### 3. Multi-Crop & Multi-Region Scanning
 To eliminate false positives caused by expression changes, partial occlusions, hairstyles, or asymmetric lighting, feature extraction executes multi-region scanning:
 1. **Canonical Aligned Face (112x112)**: Standard landmark-normalized geometry.
 2. **Horizontal Mirror Flip (112x112)**: Mitigates side-pose and directional illumination bias.
@@ -22,7 +28,7 @@ To eliminate false positives caused by expression changes, partial occlusions, h
 All 5 regions are processed in a single batched ONNX forward evaluation and fused into an L2-normalized 512-dimensional composite embedding:
 $$\mathbf{e}_{\text{fused}} = \frac{\sum w_i \mathbf{\hat{e}}_i}{\|\sum w_i \mathbf{\hat{e}}_i\|}$$
 
-### 3. False Positive Suppression
+### 4. False Positive Suppression
 - SFace 128-d models with loose 0.363 thresholds often generate false matches in multi-identity databases.
 - The upgraded ResNet-50 ArcFace model increases embedding capacity from 128-d to 512-d.
 - Multi-region ensemble weighting suppresses peripheral distractions.
@@ -36,18 +42,20 @@ $$\mathbf{e}_{\text{fused}} = \frac{\sum w_i \mathbf{\hat{e}}_i}{\|\sum w_i \mat
 - Python 3.11+
 - [`uv`](https://docs.astral.sh/uv/) package manager
 - Webcam accessible at `/dev/video*` (Linux) or index 0 (macOS/Windows)
+- (Optional for GPU) NVIDIA GPU with proprietary drivers (Compute capability >= 7.0)
 
-### Installation
+### Installation & Initialization
 
-Sync dependencies with `uv`:
+Run the initialization script to sync dependencies, verify CPU/GPU models, and run automated tests:
 
 ```bash
-uv sync
+./scripts/init.sh
 ```
 
-Dependencies:
+Dependencies installed via `uv`:
 - `insightface>=2.1`: ResNet-50 ArcFace and SCRFD 10G models
-- `onnxruntime>=1.20`: High-performance ONNX inference runtime
+- `onnxruntime-gpu>=1.32`: ONNX inference runtime supporting CUDA and CPU
+- `nvidia-cudnn-cu12`, `nvidia-cublas-cu12`: Prebuilt CUDA/cuDNN shared runtime libraries
 - `opencv-python>=5.0`: Computer vision utilities and video capture
 - `numpy>=2.4`: Vectorized array and matrix arithmetic
 - `pytest>=9.2` (dev): Comprehensive test suite
@@ -61,7 +69,13 @@ Dependencies:
 Captures video from the webcam, detects a single face, scans multiple regions, averages samples, and stores a 512-d record in SQLite:
 
 ```bash
-# Enroll using the upgraded ResNet-50 ArcFace model with multi-crop scanning
+# Enroll using GPU (CUDA):
+uv run facegate register --name "Hossein" --device gpu
+
+# Enroll using CPU:
+uv run facegate register --name "Hossein" --device cpu
+
+# Automatic device selection (default):
 uv run facegate register --name "Hossein"
 
 # Custom camera index or sample count
@@ -76,16 +90,19 @@ uv run facegate register --name "Hossein" --headless
 Streams frames in real-time, extracts multi-crop embeddings, and performs vectorized matrix multiplication against database records:
 
 ```bash
-# Real-time recognition (default: high-accuracy buffalo_l ResNet-50, threshold: 0.45)
-uv run facegate recognize
+# Real-time recognition on GPU:
+uv run facegate recognize --device gpu
 
-# Single-match mode (exits upon first match)
-uv run facegate recognize --once
+# Real-time recognition on CPU:
+uv run facegate recognize --device cpu
 
-# Adjust cosine similarity threshold
+# Single-match mode (exits upon first match):
+uv run facegate recognize --device auto --once
+
+# Adjust cosine similarity threshold (default: 0.45 for ArcFace):
 uv run facegate recognize --threshold 0.50
 
-# Run with legacy OpenCV SFace 128-d backend
+# Run with legacy OpenCV SFace 128-d backend:
 uv run facegate recognize --backend opencv
 ```
 

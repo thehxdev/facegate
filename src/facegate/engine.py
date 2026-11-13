@@ -14,6 +14,7 @@ warnings.filterwarnings("ignore", category=FutureWarning, module="insightface")
 from insightface.app import FaceAnalysis
 from insightface.utils import face_align
 
+from facegate.cuda_utils import get_active_device_name, resolve_execution_providers
 from facegate.database import IdentityRecord
 
 OPENCV_YUNET_URL = (
@@ -81,6 +82,7 @@ class FaceEngine:
         self,
         backend: str = "insightface",
         model_name: str = "buffalo_l",
+        device: str = "auto",
         min_confidence: float = 0.80,
         det_size: tuple[int, int] = (640, 640),
         providers: Optional[Sequence[str]] = None,
@@ -88,12 +90,17 @@ class FaceEngine:
         opencv_recognizer_path: Optional[str | Path] = None,
     ) -> None:
         self.backend = backend.lower()
+        self.device = device.lower().strip()
         self.min_confidence = min_confidence
         self.det_size = det_size
 
         if self.backend == "insightface":
             self.model_name = model_name
-            self.providers = list(providers) if providers is not None else ["CPUExecutionProvider"]
+            if providers is not None:
+                self.providers = list(providers)
+            else:
+                self.providers = resolve_execution_providers(self.device)
+
             self.app = FaceAnalysis(
                 name=self.model_name,
                 providers=self.providers,
@@ -137,6 +144,16 @@ class FaceEngine:
             urllib.request.urlretrieve(OPENCV_YUNET_URL, det_p)
         if not rec_p.exists():
             urllib.request.urlretrieve(OPENCV_SFACE_URL, rec_p)
+
+    @property
+    def active_device(self) -> str:
+        """Human-readable description of current execution hardware."""
+        if self.backend == "insightface":
+            rec = getattr(self, "recognizer", None)
+            if rec and hasattr(rec, "session"):
+                return get_active_device_name(rec.session.get_providers())
+            return get_active_device_name(self.providers)
+        return "CPU (OpenCV DNN)"
 
     def detect_faces(self, frame: np.ndarray) -> list[DetectedFace]:
         """Detect faces in a BGR frame with confidence filtering."""

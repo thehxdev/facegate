@@ -33,6 +33,8 @@ class FaceGateService:
         last_feedback_time = 0.0
 
         print(f"[*] Starting enrollment for '{name.strip()}'...")
+        device_name = getattr(self.engine, "active_device", "CPU")
+        print(f"[*] Active device: {device_name}")
         print(f"[*] Look at the camera. Collecting {samples_needed} face sample(s)...")
 
         preview_active = False
@@ -152,6 +154,8 @@ class FaceGateService:
             threshold if threshold is not None else self.engine.DEFAULT_COSINE_THRESHOLD
         )
         print(f"[*] Starting facial recognition...")
+        device_name = getattr(self.engine, "active_device", "CPU")
+        print(f"[*] Active device: {device_name}")
         print(f"[*] Known database identities: {len(candidates)}")
         print(f"[*] Match threshold (cosine similarity): {effective_threshold:.3f}")
         print("[*] Press 'q' or ESC in preview window to exit.\n")
