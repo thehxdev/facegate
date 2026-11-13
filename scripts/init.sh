@@ -24,9 +24,9 @@ providers_auto = resolve_execution_providers('auto')
 device_desc = get_active_device_name(providers_auto)
 print(f'Detected hardware execution provider: {device_desc}')
 
-print('Initializing FaceEngine (buffalo_l ResNet-50 ArcFace + SCRFD 10G)...')
+print(f'Initializing FaceEngine default model ({FaceEngine.DEFAULT_MODEL_NAME})...')
 engine = FaceEngine(device='auto')
-print(f'[+] FaceGate engine initialized successfully on: {engine.active_device}')
+print(f'[+] FaceGate engine initialized successfully with {engine.model_name} on: {engine.active_device}')
 "
 
 echo "[3/4] Running automated test suite..."

@@ -16,14 +16,10 @@ from insightface.utils import face_align
 
 from facegate.cuda_utils import get_active_device_name, resolve_execution_providers
 from facegate.database import IdentityRecord
-
-OPENCV_YUNET_URL = (
-    "https://github.com/opencv/opencv_zoo/raw/main/models/"
-    "face_detection_yunet/face_detection_yunet_2023mar.onnx"
-)
-OPENCV_SFACE_URL = (
-    "https://github.com/opencv/opencv_zoo/raw/main/models/"
-    "face_recognition_sface/face_recognition_sface_2021dec.onnx"
+from facegate.model_manager import (
+    OPENCV_SFACE_URL,
+    OPENCV_YUNET_URL,
+    get_model_catalog,
 )
 
 
@@ -64,16 +60,55 @@ class MatchResult:
     distance: float
 
 
+DEFAULT_MODEL_NAME = "antelopev2_34g"
+
+
+def resolve_model_name(requested_name: str = DEFAULT_MODEL_NAME, root_dir: Optional[Path] = None) -> str:
+    """Resolve model pack name, falling back gracefully if hybrid pack is missing."""
+    base_dir = root_dir if root_dir is not None else Path.home() / ".insightface" / "models"
+    if requested_name != "antelopev2_34g":
+        return requested_name
+
+    target_dir = base_dir / requested_name
+    if target_dir.is_dir() and (target_dir / "det_34g.onnx").exists() and (target_dir / "glintr100.onnx").exists():
+        return "antelopev2_34g"
+
+    # Auto-assemble if components are available
+    if (base_dir / "antelopev2").is_dir() and (base_dir / "scrfd_34g_kps.onnx").is_file():
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            import shutil
+
+            for fname in ["glintr100.onnx", "2d106det.onnx", "1k3d68.onnx", "genderage.onnx"]:
+                src = base_dir / "antelopev2" / fname
+                dest = target_dir / fname
+                if src.exists() and not dest.exists():
+                    shutil.copy2(src, dest)
+            if not (target_dir / "det_34g.onnx").exists():
+                shutil.copy2(base_dir / "scrfd_34g_kps.onnx", target_dir / "det_34g.onnx")
+            return "antelopev2_34g"
+        except Exception:
+            pass
+
+    # Installed fallbacks
+    if (base_dir / "buffalo_34g" / "det_34g.onnx").exists():
+        return "buffalo_34g"
+    if (base_dir / "antelopev2" / "glintr100.onnx").exists():
+        return "antelopev2"
+    return "buffalo_l"
+
+
 class FaceEngine:
     """High-accuracy, multi-region facial recognition engine.
 
     Backends supported:
-    - "insightface" (default): Scaled ResNet-50 ArcFace (buffalo_l, 512-d) with SCRFD 10G detector
-      and multi-crop / multi-region feature scanning.
+    - "insightface" (default): Flagship hybrid pack (antelopev2_34g, 512-d) combining SCRFD 34G
+      detector (34.1 GFLOPs) and ResNet-100 ArcFace recognizer (Glint360K).
     - "opencv": Lightweight YuNet (detector) + SFace (128-d recognizer).
     """
 
     DEFAULT_COSINE_THRESHOLD: float = 0.45
+    DEFAULT_MODEL_NAME: str = "antelopev2_34g"
 
     # Multi-crop ensemble weights: [full, flip, upper, core, lower]
     REGION_WEIGHTS = np.array([0.35, 0.25, 0.15, 0.15, 0.10], dtype=np.float32).reshape(5, 1)
@@ -81,7 +116,7 @@ class FaceEngine:
     def __init__(
         self,
         backend: str = "insightface",
-        model_name: str = "buffalo_l",
+        model_name: str = DEFAULT_MODEL_NAME,
         device: str = "auto",
         min_confidence: float = 0.80,
         det_size: tuple[int, int] = (640, 640),
@@ -95,7 +130,7 @@ class FaceEngine:
         self.det_size = det_size
 
         if self.backend == "insightface":
-            self.model_name = model_name
+            self.model_name = resolve_model_name(model_name)
             if providers is not None:
                 self.providers = list(providers)
             else:
@@ -110,7 +145,7 @@ class FaceEngine:
             self.detector = self.app.models["detection"]
             self.recognizer = self.app.models["recognition"]
             self.embedding_dim = 512
-            self.default_threshold = 0.45
+            self.default_threshold = 0.48 if "antelope" in self.model_name else 0.45
 
         elif self.backend == "opencv":
             self.model_name = "opencv-yunet-sface"

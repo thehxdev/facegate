@@ -18,6 +18,29 @@ def test_face_engine_initialization(insight_engine):
     assert insight_engine.detector is not None
 
 
+def test_face_engine_default_model_is_strongest():
+    engine = FaceEngine()
+    assert engine.model_name == "antelopev2_34g"
+    assert "det_34g" in getattr(engine.detector, "model_file", "")
+    assert "glintr100" in getattr(engine.recognizer, "model_file", "")
+
+
+def test_face_engine_heavy_models_initialization():
+    from pathlib import Path
+    models_dir = Path.home() / ".insightface" / "models"
+    if (models_dir / "buffalo_34g").exists():
+        engine_34g = FaceEngine(backend="insightface", model_name="buffalo_34g")
+        assert engine_34g.detector is not None
+        assert engine_34g.recognizer is not None
+        assert engine_34g.embedding_dim == 512
+
+    if (models_dir / "antelopev2").exists():
+        engine_antelope = FaceEngine(backend="insightface", model_name="antelopev2")
+        assert engine_antelope.detector is not None
+        assert engine_antelope.recognizer is not None
+        assert engine_antelope.embedding_dim == 512
+
+
 def test_compute_similarity(insight_engine):
     v1 = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     v2 = np.array([1.0, 0.0, 0.0], dtype=np.float32)

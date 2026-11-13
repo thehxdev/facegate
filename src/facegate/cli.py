@@ -4,7 +4,12 @@ from typing import Optional, Sequence
 
 from facegate.capture import VideoCaptureStream
 from facegate.database import FaceDatabase
-from facegate.engine import FaceEngine
+from facegate.engine import DEFAULT_MODEL_NAME, FaceEngine
+from facegate.model_manager import (
+    delete_model,
+    get_model_catalog,
+    install_model,
+)
 from facegate.service import FaceGateService
 
 
@@ -14,6 +19,39 @@ def _parse_camera_arg(val: str) -> int | str:
         return int(val)
     except ValueError:
         return val
+
+
+def _parse_det_size(val: str) -> tuple[int, int]:
+    """Parse detection input resolution (e.g. '640', '640x640', '1024,1024')."""
+    val = val.strip().lower()
+    if "x" in val:
+        w, h = val.split("x", 1)
+        return int(w), int(h)
+    if "," in val:
+        w, h = val.split(",", 1)
+        return int(w), int(h)
+    dim = int(val)
+    return dim, dim
+
+
+def print_available_models() -> int:
+    """Print formatted overview table of available model packs and their installation status."""
+    catalog = get_model_catalog()
+    print("=" * 105)
+    print(f"{'MODEL PACK':<16} | {'BACKEND':<12} | {'DETECTION':<24} | {'RECOGNITION':<26} | {'STATUS'}")
+    print("=" * 105)
+    for m in catalog:
+        status = "Installed" if m["installed"] else "Not Installed (run ./scripts/download_heavy_models.sh)"
+        print(
+            f"{m['name']:<16} | {m['backend']:<12} | {m['detector']:<24} | "
+            f"{m['recognizer']:<26} | {status}"
+        )
+    print("=" * 105)
+    print("Usage:")
+    print("  uv run facegate register --name \"<NAME>\" --model-name <MODEL_PACK>")
+    print("  uv run facegate recognize --model-name <MODEL_PACK>")
+    print("=" * 105)
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,6 +106,19 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["insightface", "opencv"],
         default="insightface",
         help="Recognition engine backend (default: insightface).",
+    )
+    reg_parser.add_argument(
+        "-m",
+        "--model-name",
+        type=str,
+        default=DEFAULT_MODEL_NAME,
+        help=f"InsightFace model pack name (default: {DEFAULT_MODEL_NAME}, e.g. antelopev2, buffalo_34g, buffalo_l).",
+    )
+    reg_parser.add_argument(
+        "--det-size",
+        type=_parse_det_size,
+        default=(640, 640),
+        help="Face detection input resolution (e.g. 640, 1024, 640x640) (default: 640x640).",
     )
     reg_parser.add_argument(
         "--device",
@@ -133,6 +184,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Recognition engine backend (default: insightface).",
     )
     rec_parser.add_argument(
+        "-m",
+        "--model-name",
+        type=str,
+        default=DEFAULT_MODEL_NAME,
+        help=f"InsightFace model pack name (default: {DEFAULT_MODEL_NAME}, e.g. antelopev2, buffalo_34g, buffalo_l).",
+    )
+    rec_parser.add_argument(
+        "--det-size",
+        type=_parse_det_size,
+        default=(640, 640),
+        help="Face detection input resolution (e.g. 640, 1024, 640x640) (default: 640x640).",
+    )
+    rec_parser.add_argument(
         "--device",
         choices=["auto", "cpu", "gpu"],
         default="auto",
@@ -181,7 +245,44 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to SQLite database file (default: facegate.db).",
     )
 
-    # 4. Delete subcommand
+    # 4. Models subcommand with actions: list, install, delete
+    models_parser = subparsers.add_parser(
+        "models",
+        help="Manage face detection and recognition model packs (list, install, delete).",
+    )
+    models_sub = models_parser.add_subparsers(dest="action", required=False)
+
+    # models list
+    models_sub.add_parser("list", help="List available and installed model packs.")
+
+    # models install
+    install_parser = models_sub.add_parser("install", help="Download and install a model pack.")
+    install_parser.add_argument(
+        "name",
+        type=str,
+        default="antelopev2_34g",
+        nargs="?",
+        help="Model pack name to install (default: antelopev2_34g, e.g. buffalo_34g, antelopev2, buffalo_l, opencv, all).",
+    )
+    install_parser.add_argument(
+        "-f",
+        "--force",
+        action="store_true",
+        help="Force re-download even if already installed.",
+    )
+
+    # models delete
+    del_model_parser = models_sub.add_parser(
+        "delete",
+        help="Delete an installed model pack from disk.",
+    )
+    del_model_parser.add_argument(
+        "name",
+        type=str,
+        help="Model pack name to delete (e.g. buffalo_34g, antelopev2, antelopev2_34g, opencv).",
+    )
+
+    # 5. Delete subcommand
     del_parser = subparsers.add_parser(
         "delete",
         help="Delete an enrolled identity by ID.",
@@ -207,6 +308,35 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """Main CLI entrypoint."""
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "models":
+        action = getattr(args, "action", None)
+        if action is None or action == "list":
+            return print_available_models()
+        elif action == "install":
+            target = getattr(args, "name", None) or DEFAULT_MODEL_NAME
+            print(f"[+] Installing model '{target}'...")
+            try:
+                installed_path = install_model(target, force=getattr(args, "force", False))
+                print(f"[SUCCESS] Model '{target}' installed successfully to {installed_path}")
+                return 0
+            except Exception as e:
+                print(f"[ERROR] Failed to install model '{target}': {e}", file=sys.stderr)
+                return 1
+        elif action == "delete":
+            target = args.name
+            print(f"[+] Deleting model '{target}'...")
+            try:
+                deleted = delete_model(target)
+                if deleted:
+                    print(f"[SUCCESS] Model '{target}' deleted successfully.")
+                    return 0
+                else:
+                    print(f"[WARN] Model '{target}' was not found on disk.", file=sys.stderr)
+                    return 1
+            except Exception as e:
+                print(f"[ERROR] Failed to delete model '{target}': {e}", file=sys.stderr)
+                return 1
 
     db = FaceDatabase(args.db)
 
@@ -238,8 +368,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         # Both register and recognize need FaceEngine and VideoCaptureStream
         engine = FaceEngine(
             backend=args.backend,
+            model_name=getattr(args, "model_name", DEFAULT_MODEL_NAME),
             device=args.device,
             min_confidence=args.min_confidence,
+            det_size=getattr(args, "det_size", (640, 640)),
         )
         service = FaceGateService(db=db, engine=engine)
 
