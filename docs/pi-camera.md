@@ -75,6 +75,18 @@ FACE_GATE_MODELS_ROOT=/path/to/models uv run facegate register \
   tunnel (key auth, encrypted). No credentials are placed in URLs or files.
 - Bandwidth: ~0.5-1.5 Mbit/s at 640x480@10 JPEG quality ~80.
 
+## Live dashboard
+
+```bash
+FACE_GATE_MODELS_ROOT=/path/to/models .venv/bin/python scripts/live_view.py \
+  --camera http://127.0.0.1:8080/stream.mjpg \
+  --db /path/to/facegate.db --model-name buffalo_l --det-size 480 --port 8000
+```
+
+Open `http://127.0.0.1:8000` for the live annotated feed, counters, and an
+enrollment box (name + Start) that collects 5 samples without dropping the
+stream. The server binds loopback only and keeps frames in memory.
+
 ## Notes
 
 - The Pi Zero 2 W handles MJPEG passthrough comfortably; inference runs on the

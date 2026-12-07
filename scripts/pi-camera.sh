@@ -77,6 +77,7 @@ start() {
     echo "[+] Tunnel ready."
 
     echo "[*] Starting MJPEG sender on the Pi (${WIDTH}x${HEIGHT}@${FPS}) ..."
+    : >"${LOG_DIR}/pi-stream.log"
     ssh -o BatchMode=yes "${PI_HOST}" \
         "setsid bash -s -- ${REMOTE_PORT} ${WIDTH} ${HEIGHT} ${FPS}" \
         <"${REPO_DIR}/pi/facegate_stream.sh" \
