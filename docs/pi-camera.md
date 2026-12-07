@@ -31,6 +31,9 @@ Pi camera (OV5647)
 # Start tunnel + sender (defaults: pi@10.108.168.231, 640x480@10, port 8080)
 PI_HOST=pi@raspberrypi.local ./scripts/pi-camera.sh start
 
+# If the Pi is attached as a USB Ethernet gadget:
+PI_HOST=pi@192.168.77.2 ./scripts/pi-camera.sh start
+
 # Check state
 ./scripts/pi-camera.sh status
 
