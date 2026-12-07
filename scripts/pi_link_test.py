@@ -63,6 +63,22 @@ def main() -> int:
             return 1
 
         arr = frames[-1]
+
+        # MJPEG clients receive buffered frames in a burst; drain and measure
+        # the steady-state rate separately.
+        live_fps = None
+        cap = getattr(stream, "_cap", None)
+        if cap is not None:
+            for _ in range(10):
+                cap.read()
+            t1 = time.time()
+            n = 0
+            while time.time() - t1 < 2.0:
+                ret, _ = cap.read()
+                if ret:
+                    n += 1
+            live_fps = round(n / (time.time() - t1), 1)
+
         stage(
             "initial_capture",
             ok=True,
@@ -71,7 +87,8 @@ def main() -> int:
             dtype=str(arr.dtype),
             mean_bgr=[round(float(v), 1) for v in arr.reshape(-1, 3).mean(axis=0)],
             seconds=round(elapsed, 2),
-            fps=round(len(frames) / elapsed, 1) if elapsed else None,
+            burst_fps=round(len(frames) / elapsed, 1) if elapsed else None,
+            live_fps=live_fps,
         )
         if arr.shape != (480, 640, 3) or arr.dtype != np.uint8:
             stage("format_check", ok=False, error="unexpected frame format")

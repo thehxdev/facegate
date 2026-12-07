@@ -36,7 +36,8 @@ pid_alive() {
 }
 
 port_open() {
-    (exec 3<>"/dev/tcp/127.0.0.1/${LOCAL_PORT}") 2>/dev/null
+    # Inspect the listen table; connecting would consume ffmpeg's single client slot.
+    ss -ltn 2>/dev/null | grep -q "127.0.0.1:${LOCAL_PORT} "
 }
 
 wait_for_port() {
@@ -46,6 +47,14 @@ wait_for_port() {
         sleep 0.25
     done
     return 1
+}
+
+wait_for_remote_listener() {
+    # The local -L listener accepts connections even when the Pi side refuses,
+    # so verify the MJPEG server itself inside the Pi.
+    ssh -o BatchMode=yes -o ConnectTimeout=5 "${PI_HOST}" \
+        "for i in \$(seq 1 40); do ss -ltn 2>/dev/null | grep -q ':${REMOTE_PORT} ' && exit 0; sleep 0.25; done; exit 1" \
+        >/dev/null 2>&1
 }
 
 start() {
@@ -74,8 +83,13 @@ start() {
         >>"${LOG_DIR}/pi-stream.log" 2>&1 &
     echo $! >"${RUN_DIR}/pi-stream.pid"
 
+    if ! wait_for_remote_listener; then
+        echo "[ERROR] Camera stream did not start on the Pi; see ${LOG_DIR}/pi-stream.log" >&2
+        stop
+        exit 1
+    fi
     if ! wait_for_port; then
-        echo "[ERROR] Camera stream did not start; see ${LOG_DIR}/pi-stream.log" >&2
+        echo "[ERROR] SSH tunnel is not reachable; see ${LOG_DIR}/pi-tunnel.log" >&2
         stop
         exit 1
     fi
