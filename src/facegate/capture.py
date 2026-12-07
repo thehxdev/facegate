@@ -1,8 +1,17 @@
 from abc import ABC, abstractmethod
+import sys
+import time
 from typing import Any, Iterator, Optional, Sequence
 
 import cv2
 import numpy as np
+
+NETWORK_SOURCE_PREFIXES = ("http://", "https://", "rtsp://", "rtmp://", "tcp://", "udp://")
+
+
+def is_network_source(source: int | str) -> bool:
+    """Return True when the capture source is a network URL."""
+    return isinstance(source, str) and source.lower().startswith(NETWORK_SOURCE_PREFIXES)
 
 
 def parse_flip_mode(val: Optional[int | str | bool]) -> Optional[int]:
@@ -69,15 +78,22 @@ class VideoCaptureStream(BaseCaptureStream):
         width: Optional[int] = 640,
         height: Optional[int] = 480,
         flip_mode: Optional[int | str | bool] = None,
+        reconnect_attempts: Optional[int] = None,
+        reconnect_delay: float = 1.0,
     ) -> None:
         self.device_index = device_index
         self.width = width
         self.height = height
         self.flip_mode = parse_flip_mode(flip_mode)
+        self.reconnect_delay = max(0.0, float(reconnect_delay))
+        # Network sources default to 5 reconnect attempts; local devices default to none.
+        if reconnect_attempts is None:
+            reconnect_attempts = 5 if is_network_source(device_index) else 0
+        self.reconnect_attempts = max(0, int(reconnect_attempts))
         self._cap: Optional[cv2.VideoCapture] = None
         self._open()
 
-    def _open(self) -> None:
+    def _open_capture(self) -> cv2.VideoCapture:
         cap = cv2.VideoCapture(self.device_index)
         if not cap.isOpened():
             cap.release()
@@ -89,20 +105,53 @@ class VideoCaptureStream(BaseCaptureStream):
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.width))
         if self.height is not None:
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.height))
+        return cap
 
-        self._cap = cap
+    def _open(self) -> None:
+        self._cap = self._open_capture()
+
+    def _reconnect(self, reason: str) -> bool:
+        """Try to reopen the source after a read failure; returns True on success."""
+        if self.reconnect_attempts <= 0:
+            return False
+
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
+
+        for attempt in range(1, self.reconnect_attempts + 1):
+            print(
+                f"[!] Video source lost ({reason}); reconnect attempt "
+                f"{attempt}/{self.reconnect_attempts}...",
+                file=sys.stderr,
+            )
+            time.sleep(self.reconnect_delay)
+            try:
+                self._cap = self._open_capture()
+            except RuntimeError:
+                continue
+            print(f"[+] Reconnected to video source: {self.device_index}", file=sys.stderr)
+            return True
+
+        print(
+            f"[!] Giving up after {self.reconnect_attempts} reconnect attempt(s).",
+            file=sys.stderr,
+        )
+        return False
 
     def stream_frames(self, max_frames: Optional[int] = None) -> Iterator[np.ndarray]:
         if self._cap is None or not self._cap.isOpened():
             raise RuntimeError("Capture device is closed or uninitialized.")
 
         count = 0
-        while self._cap.isOpened():
+        while self._cap is not None and self._cap.isOpened():
             if max_frames is not None and count >= max_frames:
                 break
 
             ret, frame = self._cap.read()
             if not ret or frame is None:
+                if self._reconnect("read failed") and self._cap is not None:
+                    continue
                 break
 
             if self.flip_mode is not None:

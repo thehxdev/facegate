@@ -21,9 +21,17 @@ OPENCV_SFACE_URL = (
 )
 
 
+def get_models_root() -> Path:
+    """Return the InsightFace root directory, honoring FACE_GATE_MODELS_ROOT."""
+    env_root = os.environ.get("FACE_GATE_MODELS_ROOT")
+    if env_root:
+        return Path(env_root).expanduser().resolve()
+    return Path.home() / ".insightface"
+
+
 def get_default_models_dir() -> Path:
-    """Return default InsightFace root models directory (~/.insightface/models)."""
-    return Path.home() / ".insightface" / "models"
+    """Return the InsightFace models directory (root/models)."""
+    return get_models_root() / "models"
 
 
 def download_file_with_progress(url: str, dest_path: Path, label: str = "") -> None:
@@ -130,6 +138,19 @@ def get_model_catalog(root_dir: Optional[Path] = None) -> list[dict[str, Any]]:
     return known_packs
 
 
+def _flatten_single_pack_dir(target_dir: Path) -> None:
+    """Flatten a model zip that extracts into one nested top-level folder."""
+    entries = list(target_dir.iterdir())
+    dirs = [p for p in entries if p.is_dir()]
+    files = [p for p in entries if p.is_file()]
+    if len(dirs) != 1 or files:
+        return
+    nested = dirs[0]
+    for item in list(nested.iterdir()):
+        item.rename(target_dir / item.name)
+    nested.rmdir()
+
+
 def _ensure_zip_pack(url: str, pack_name: str, root_dir: Path) -> Path:
     """Download and unpack a zip model package if not already present."""
     target_dir = root_dir / pack_name
@@ -142,6 +163,7 @@ def _ensure_zip_pack(url: str, pack_name: str, root_dir: Path) -> Path:
         zf.extractall(target_dir)
 
     zip_dest.unlink(missing_ok=True)
+    _flatten_single_pack_dir(target_dir)
     return target_dir
 
 

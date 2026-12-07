@@ -19,6 +19,8 @@ from facegate.database import IdentityRecord
 from facegate.model_manager import (
     OPENCV_SFACE_URL,
     OPENCV_YUNET_URL,
+    get_default_models_dir,
+    get_models_root,
     get_model_catalog,
 )
 
@@ -65,7 +67,7 @@ DEFAULT_MODEL_NAME = "antelopev2_34g"
 
 def resolve_model_name(requested_name: str = DEFAULT_MODEL_NAME, root_dir: Optional[Path] = None) -> str:
     """Resolve model pack name, falling back gracefully if hybrid pack is missing."""
-    base_dir = root_dir if root_dir is not None else Path.home() / ".insightface" / "models"
+    base_dir = root_dir if root_dir is not None else get_default_models_dir()
     if requested_name != "antelopev2_34g":
         return requested_name
 
@@ -138,6 +140,7 @@ class FaceEngine:
 
             self.app = FaceAnalysis(
                 name=self.model_name,
+                root=str(get_models_root()),
                 providers=self.providers,
                 allowed_modules=["detection", "recognition"],
             )

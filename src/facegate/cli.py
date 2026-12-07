@@ -144,6 +144,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Mirror (flip horizontally) the webcam stream. Shortcut for '--flip horizontal'.",
     )
+    reg_parser.add_argument(
+        "--reconnect",
+        type=int,
+        default=None,
+        help="Reconnect attempts if the stream drops (default: 5 for network URLs, 0 for local devices).",
+    )
+    reg_parser.add_argument(
+        "--reconnect-delay",
+        type=float,
+        default=1.0,
+        help="Seconds to wait between reconnect attempts (default: 1.0).",
+    )
 
     # 2. Recognize subcommand
     rec_parser = subparsers.add_parser(
@@ -230,6 +242,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--mirror",
         action="store_true",
         help="Mirror (flip horizontally) the webcam stream. Shortcut for '--flip horizontal'.",
+    )
+    rec_parser.add_argument(
+        "--reconnect",
+        type=int,
+        default=None,
+        help="Reconnect attempts if the stream drops (default: 5 for network URLs, 0 for local devices).",
+    )
+    rec_parser.add_argument(
+        "--reconnect-delay",
+        type=float,
+        default=1.0,
+        help="Seconds to wait between reconnect attempts (default: 1.0).",
     )
 
     # 3. List subcommand
@@ -383,7 +407,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
         try:
             with VideoCaptureStream(
-                device_index=args.camera, flip_mode=flip_arg
+                device_index=args.camera,
+                flip_mode=flip_arg,
+                reconnect_attempts=args.reconnect,
+                reconnect_delay=args.reconnect_delay,
             ) as stream:
                 if args.command == "register":
                     service.register(
