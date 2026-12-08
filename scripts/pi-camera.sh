@@ -23,7 +23,7 @@ LOCAL_PORT="${LOCAL_PORT:-8080}"
 REMOTE_PORT="${REMOTE_PORT:-8080}"
 WIDTH="${WIDTH:-640}"
 HEIGHT="${HEIGHT:-480}"
-FPS="${FPS:-30}"
+FPS="${FPS:-60}"
 
 mkdir -p "${RUN_DIR}" "${LOG_DIR}"
 
@@ -64,7 +64,7 @@ start() {
     fi
 
     echo "[*] Opening SSH tunnel 127.0.0.1:${LOCAL_PORT} -> ${PI_HOST}:${REMOTE_PORT} ..."
-    ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N \
+    nohup ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -N \
         -L "127.0.0.1:${LOCAL_PORT}:127.0.0.1:${REMOTE_PORT}" "${PI_HOST}" \
         >>"${LOG_DIR}/pi-tunnel.log" 2>&1 &
     echo $! >"${RUN_DIR}/tunnel.pid"
@@ -76,9 +76,16 @@ start() {
     fi
     echo "[+] Tunnel ready."
 
+    if ssh -o BatchMode=yes -o ConnectTimeout=5 "${PI_HOST}" \
+        "ss -ltn 2>/dev/null | grep -q ':${REMOTE_PORT} '"; then
+        echo "[ERROR] Port ${REMOTE_PORT} is already in use on the Pi; stop the old sender first." >&2
+        stop
+        exit 1
+    fi
+
     echo "[*] Starting MJPEG sender on the Pi (${WIDTH}x${HEIGHT}@${FPS}) ..."
     : >"${LOG_DIR}/pi-stream.log"
-    ssh -o BatchMode=yes "${PI_HOST}" \
+    nohup ssh -o BatchMode=yes "${PI_HOST}" \
         "setsid bash -s -- ${REMOTE_PORT} ${WIDTH} ${HEIGHT} ${FPS}" \
         <"${REPO_DIR}/pi/facegate_stream.sh" \
         >>"${LOG_DIR}/pi-stream.log" 2>&1 &

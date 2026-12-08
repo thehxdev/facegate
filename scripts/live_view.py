@@ -64,6 +64,7 @@ class Hub:
         with self.lock:
             self.jpeg = data
             self.jpeg_seq += 1
+            self.lock.notify_all()
 
 
 def reader(hub: Hub, camera: str, mirror: bool) -> None:

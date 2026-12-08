@@ -4,7 +4,7 @@
 # Streams the Raspberry Pi camera as an MJPEG HTTP stream bound to loopback.
 # Intended to be launched over SSH (stdin), so nothing is installed on the Pi:
 #
-#   ssh pi@HOST "bash -s -- 8080 640 480 30" < pi/facegate_stream.sh
+#   ssh pi@HOST "bash -s -- 8080 640 480 60" < pi/facegate_stream.sh
 #
 # The laptop reaches it through an SSH local port-forward:
 #
@@ -16,7 +16,7 @@ set -uo pipefail
 PORT="${1:-8080}"
 WIDTH="${2:-640}"
 HEIGHT="${3:-480}"
-FPS="${4:-30}"
+FPS="${4:-60}"
 
 CHILD=0
 
