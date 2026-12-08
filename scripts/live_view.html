@@ -1,0 +1,1169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FaceGate — Live Console</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #060708;
+    --panel: #0b0d0f;
+    --panel-2: #0e1114;
+    --line: #1b1f23;
+    --line-2: #272c31;
+    --text: #eef0ea;
+    --muted: #8b9298;
+    --dim: #646c73;
+    --accent: #d7ff5f;
+    --accent-soft: rgba(215, 255, 95, .12);
+    --accent-ink: #0a0c05;
+    --known: #9dff6a;
+    --warn: #ffb454;
+    --bad: #ff6b5a;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: "Inter", "Adwaita Sans", system-ui, -apple-system, sans-serif;
+    --r: 14px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    color: var(--text);
+    font: 14px/1.5 var(--sans);
+    background:
+      radial-gradient(1100px 560px at 12% -12%, rgba(215, 255, 95, .055), transparent 62%),
+      radial-gradient(900px 520px at 108% 4%, rgba(122, 160, 255, .04), transparent 60%),
+      var(--bg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  .app {
+    height: 100dvh;
+    max-width: 1820px;
+    margin: 0 auto;
+    padding: 16px clamp(14px, 2vw, 26px) 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* ---------- top bar ---------- */
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 34px;
+  }
+
+  .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+
+  .mark {
+    width: 30px; height: 30px;
+    flex: 0 0 auto;
+    color: var(--accent);
+  }
+
+  .wordmark {
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: .11em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+
+  .wordmark span { color: var(--dim); font-weight: 500; }
+
+  .node {
+    font: 10px/1 var(--mono);
+    letter-spacing: .16em;
+    color: var(--dim);
+    text-transform: uppercase;
+    padding-left: 12px;
+    margin-left: 2px;
+    border-left: 1px solid var(--line-2);
+    white-space: nowrap;
+  }
+
+  .topright { display: flex; align-items: center; gap: 14px; }
+
+  .conn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font: 10px/1 var(--mono);
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--muted);
+    padding: 7px 11px;
+    border: 1px solid var(--line);
+    border-radius: 99px;
+    background: rgba(255, 255, 255, .015);
+  }
+
+  .conn i {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: var(--dim);
+    box-shadow: 0 0 0 0 rgba(215, 255, 95, 0);
+  }
+
+  .conn.live { color: var(--accent); border-color: rgba(215, 255, 95, .28); }
+  .conn.live i { background: var(--accent); animation: pulse 2.4s ease-out infinite; }
+  .conn.bad { color: var(--bad); border-color: rgba(255, 107, 90, .32); }
+  .conn.bad i { background: var(--bad); }
+
+  .clock {
+    font: 12px/1 var(--mono);
+    letter-spacing: .08em;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 74px;
+    text-align: right;
+  }
+
+  /* ---------- layout ---------- */
+
+  .layout {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 368px;
+    gap: 14px;
+  }
+
+  .stage { display: flex; flex-direction: column; gap: 10px; min-height: 0; min-width: 0; }
+
+  .frame {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    overflow: hidden;
+    isolation: isolate;
+    cursor: zoom-in;
+  }
+
+  .frame::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      linear-gradient(180deg, rgba(0,0,0,.55) 0%, transparent 16%, transparent 78%, rgba(0,0,0,.72) 100%);
+    z-index: 2;
+  }
+
+  #feed {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+
+  .corner {
+    position: absolute;
+    width: 18px; height: 18px;
+    border-color: rgba(215, 255, 95, .55);
+    border-style: solid;
+    border-width: 0;
+    z-index: 3;
+    pointer-events: none;
+  }
+  .corner.tl { top: 12px; left: 12px; border-top-width: 1px; border-left-width: 1px; }
+  .corner.tr { top: 12px; right: 12px; border-top-width: 1px; border-right-width: 1px; }
+  .corner.bl { bottom: 12px; left: 12px; border-bottom-width: 1px; border-left-width: 1px; }
+  .corner.br { bottom: 12px; right: 12px; border-bottom-width: 1px; border-right-width: 1px; }
+
+  .hud {
+    position: absolute;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    pointer-events: none;
+  }
+
+  .hud.top { top: 16px; left: 18px; right: 18px; justify-content: space-between; }
+
+  .tag {
+    font: 10px/1 var(--mono);
+    letter-spacing: .15em;
+    text-transform: uppercase;
+    color: rgba(238, 240, 234, .72);
+    padding: 6px 9px;
+    border: 1px solid rgba(255, 255, 255, .12);
+    border-radius: 6px;
+    background: rgba(4, 6, 7, .42);
+    backdrop-filter: blur(6px);
+  }
+
+  .tag.live { color: var(--accent); border-color: rgba(215, 255, 95, .35); }
+
+  .hud.bottom {
+    left: 18px; right: 18px; bottom: 16px;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 18px;
+  }
+
+  .metrics { display: flex; gap: clamp(14px, 2.4vw, 34px); align-items: flex-end; }
+
+  .metric { display: flex; flex-direction: column; gap: 3px; }
+  .metric b {
+    font: 500 clamp(17px, 2vw, 24px)/1 var(--mono);
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .metric b em { font-style: normal; color: var(--dim); font-size: .55em; margin-left: 3px; }
+  .metric span {
+    font: 9px/1 var(--mono);
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: rgba(238, 240, 234, .48);
+  }
+  .metric.hot b { color: var(--accent); }
+
+  .subject {
+    text-align: right;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .subject .who {
+    font-size: clamp(18px, 2vw, 24px);
+    font-weight: 600;
+    letter-spacing: -.01em;
+    line-height: 1.05;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 38vw;
+  }
+  .subject .score {
+    font: 10px/1 var(--mono);
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lost {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: rgba(6, 7, 8, .86);
+    backdrop-filter: blur(3px);
+    text-align: center;
+  }
+  .lost.show { display: flex; }
+  .lost b { font: 500 13px/1 var(--mono); letter-spacing: .22em; color: var(--bad); }
+  .lost span { font: 11px/1.5 var(--mono); color: var(--dim); letter-spacing: .06em; }
+  .lost .line {
+    width: 92px; height: 1px; margin-top: 4px;
+    background: linear-gradient(90deg, transparent, var(--bad), transparent);
+    animation: scan 1.8s ease-in-out infinite;
+  }
+
+  .stagefoot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    font: 9px/1 var(--mono);
+    letter-spacing: .17em;
+    text-transform: uppercase;
+    color: var(--dim);
+    padding: 0 4px;
+  }
+  .stagefoot .right { color: var(--muted); }
+  .stagefoot .right b { color: var(--text); font-weight: 500; }
+  .stagefoot #modelFoot { text-transform: none; letter-spacing: .05em; }
+
+  /* ---------- rail ---------- */
+
+  .rail {
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    min-height: 0;
+    overflow: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-2) transparent;
+  }
+
+  .card {
+    position: relative;
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    padding: 16px 16px 17px;
+    animation: rise .45s cubic-bezier(.2, .7, .2, 1) both;
+  }
+  .card:nth-child(2) { animation-delay: .04s; }
+  .card:nth-child(3) { animation-delay: .08s; }
+  .card:nth-child(4) { animation-delay: .12s; }
+
+  .cardhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 11px;
+  }
+  .cardhead h2 {
+    margin: 0;
+    font: 9px/1 var(--mono);
+    letter-spacing: .2em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .cardhead .meta {
+    font: 9px/1 var(--mono);
+    letter-spacing: .12em;
+    color: var(--dim);
+    text-transform: uppercase;
+  }
+
+  .state {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 2px 0 12px;
+  }
+  .state b {
+    font-size: 27px;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    line-height: 1;
+  }
+  .state .sub { font: 10px/1 var(--mono); letter-spacing: .14em; color: var(--dim); text-transform: uppercase; }
+
+  .state.live b { color: var(--text); }
+  .state.bad b { color: var(--bad); }
+
+  .grid2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0 14px;
+  }
+
+  .kv {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(255, 255, 255, .045);
+    min-width: 0;
+  }
+  .kv:last-child { border-bottom: 0; }
+  .kv .k { font: 9px/1 var(--mono); letter-spacing: .13em; text-transform: uppercase; color: var(--dim); white-space: nowrap; }
+  .kv .v {
+    font: 11px/1.2 var(--mono);
+    color: var(--text);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kv .v.good { color: var(--accent); }
+
+  /* match */
+
+  .matchname {
+    font-size: 30px;
+    font-weight: 600;
+    letter-spacing: -.02em;
+    line-height: 1.05;
+    margin: 1px 0 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .matchname.idle { color: var(--dim); font-weight: 500; }
+  .matchname.unknown { color: var(--bad); }
+  .matchsub { font: 10px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+
+  .simrow {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .simrow .num { font: 500 19px/1 var(--mono); font-variant-numeric: tabular-nums; }
+  .simrow .num small { font-size: .55em; color: var(--dim); margin-left: 2px; }
+  .simrow .thr { font: 9px/1 var(--mono); letter-spacing: .1em; color: var(--dim); text-transform: uppercase; }
+
+  .bar {
+    position: relative;
+    height: 3px;
+    margin-top: 9px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, .1);
+    overflow: visible;
+  }
+  .bar .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0%;
+    border-radius: 2px;
+    background: linear-gradient(90deg, rgba(215,255,95,.55), var(--accent));
+    transition: width .5s cubic-bezier(.2, .7, .2, 1);
+  }
+  .bar .mark {
+    position: absolute;
+    top: -3px; bottom: -3px;
+    width: 1px;
+    background: rgba(255, 255, 255, .4);
+  }
+  .bar .mark::after {
+    content: "";
+    position: absolute;
+    top: -4px; left: -2px;
+    border: 2px solid transparent;
+    border-top-color: rgba(255, 255, 255, .4);
+  }
+
+  .matchfoot {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    font: 9px/1 var(--mono);
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  /* enroll */
+
+  .enrollrow { display: flex; gap: 8px; }
+
+  .field {
+    flex: 1;
+    min-width: 0;
+    background: #080a0b;
+    border: 1px solid var(--line-2);
+    border-radius: 9px;
+    color: var(--text);
+    font: 12px/1 var(--sans);
+    padding: 11px 12px;
+    outline: none;
+    transition: border-color .18s ease, box-shadow .18s ease;
+  }
+  .field::placeholder { color: #4a5157; }
+  .field:focus { border-color: rgba(215, 255, 95, .55); box-shadow: 0 0 0 3px rgba(215, 255, 95, .08); }
+
+  .btn {
+    border: 1px solid transparent;
+    border-radius: 9px;
+    padding: 0 15px;
+    font: 600 11px/1 var(--sans);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    cursor: pointer;
+    background: var(--accent);
+    color: var(--accent-ink);
+    transition: transform .12s ease, filter .18s ease, background .18s ease;
+    white-space: nowrap;
+  }
+  .btn:hover { filter: brightness(1.05); }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: .45; cursor: default; transform: none; }
+  .btn.ghost {
+    background: transparent;
+    color: var(--muted);
+    border-color: var(--line-2);
+    font-weight: 500;
+  }
+  .btn.ghost:hover { color: var(--text); border-color: #3a4046; }
+
+  .pips { display: flex; gap: 5px; margin-top: 12px; }
+  .pip {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, .14);
+    overflow: hidden;
+    position: relative;
+  }
+  .pip.on::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--accent);
+    animation: fillin .25s ease both;
+  }
+
+  .enrollfoot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 9px;
+    min-height: 16px;
+  }
+  .hint { font: 9px/1.4 var(--mono); letter-spacing: .09em; color: var(--dim); }
+  .hint b { color: var(--muted); font-weight: 500; }
+  .hint.ok { color: var(--accent); }
+  .hint.err { color: var(--bad); }
+
+  .link {
+    background: none; border: 0; padding: 0;
+    font: 9px/1 var(--mono);
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--dim);
+    cursor: pointer;
+  }
+  .link:hover { color: var(--text); }
+
+  /* identities */
+
+  .idlist {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    max-height: 200px;
+    overflow: auto;
+    margin: 0 -5px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-2) transparent;
+  }
+  .idrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 5px;
+    border-radius: 7px;
+    min-height: 38px;
+  }
+  .idrow:hover { background: rgba(255, 255, 255, .025); }
+  .idx {
+    font: 9px/1 var(--mono);
+    color: var(--dim);
+    width: 18px;
+    flex: 0 0 auto;
+  }
+  .idmain {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .idname {
+    font-size: 12.5px;
+    font-weight: 550;
+    line-height: 1.1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .idmeta {
+    font: 8.5px/1 var(--mono);
+    letter-spacing: .07em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+  .iconbtn {
+    width: 24px; height: 24px;
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: none;
+    color: var(--dim);
+    cursor: pointer;
+    transition: color .15s ease, border-color .15s ease, background .15s ease;
+  }
+  .iconbtn:hover { color: var(--text); border-color: var(--line-2); background: rgba(255, 255, 255, .04); }
+  .iconbtn.danger:hover { color: var(--bad); border-color: rgba(255, 107, 90, .35); }
+  .iconbtn svg { width: 13px; height: 13px; }
+  .idedit { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  .field.mini { padding: 7px 9px; font-size: 12px; border-radius: 7px; }
+  .btn.mini { padding: 7px 9px; font-size: 9px; border-radius: 7px; letter-spacing: .08em; }
+  .idconfirm {
+    flex: 1;
+    min-width: 0;
+    font: 10px/1.4 var(--mono);
+    color: var(--muted);
+    letter-spacing: .02em;
+  }
+  .idconfirm b { color: var(--bad); font-weight: 500; }
+  .link.danger { color: var(--bad); }
+  .link.danger:hover { color: #ff9184; }
+  .empty {
+    font: 10px/1.5 var(--mono);
+    letter-spacing: .06em;
+    color: var(--dim);
+  }
+
+  .cardnote {
+    margin: 14px 0 0;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, .055);
+    font: 9px/1.4 var(--mono);
+    letter-spacing: .1em;
+    text-transform: uppercase;
+    color: var(--dim);
+  }
+
+  @media (min-width: 1041px) {
+    .rail > section.card:last-of-type {
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+    }
+    .rail > section.card:last-of-type .cardnote { margin-top: auto; }
+  }
+
+  .foot {
+    padding: 2px 4px 0;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    font: 8.5px/1.4 var(--mono);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+    color: #5b636a;
+  }
+
+  /* toast */
+
+  .toast {
+    position: fixed;
+    right: 18px;
+    bottom: 18px;
+    z-index: 30;
+    max-width: 320px;
+    padding: 11px 13px;
+    border: 1px solid var(--line-2);
+    border-left: 2px solid var(--accent);
+    border-radius: 9px;
+    background: rgba(12, 14, 16, .96);
+    color: var(--text);
+    font: 11px/1.5 var(--mono);
+    letter-spacing: .02em;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .55);
+    opacity: 0;
+    transform: translateY(6px);
+    pointer-events: none;
+    transition: opacity .22s ease, transform .22s ease;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.err { border-left-color: var(--bad); }
+
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(215, 255, 95, .45); }
+    70% { box-shadow: 0 0 0 7px rgba(215, 255, 95, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(215, 255, 95, 0); }
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+  @keyframes fillin { from { transform: scaleX(0); transform-origin: left; } to { transform: scaleX(1); } }
+  @keyframes scan { 0%, 100% { opacity: .35; transform: scaleX(.6); } 50% { opacity: 1; transform: scaleX(1); } }
+
+  @media (max-width: 1040px) {
+    .app { height: auto; min-height: 100dvh; }
+    .layout { grid-template-columns: 1fr; }
+    .frame { aspect-ratio: 4 / 3; flex: none; }
+    .rail { overflow: visible; display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+    .rail .card:nth-child(1), .rail .card:nth-child(2) { grid-column: span 1; }
+    .rail .foot { grid-column: 1 / -1; }
+    .subject .who { max-width: 46vw; }
+  }
+
+  @media (max-width: 640px) {
+    .node { display: none; }
+    .clock { display: none; }
+    .rail { grid-template-columns: 1fr; }
+    .metrics { gap: 14px; }
+    .metric b { font-size: 17px; }
+    .hud.bottom { align-items: flex-start; flex-direction: column; gap: 10px; }
+    .subject { text-align: left; }
+    .subject .who { max-width: 80vw; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <path d="M3 10V5a2 2 0 0 1 2-2h5" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M22 3h5a2 2 0 0 1 2 2v5" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M29 22v5a2 2 0 0 1-2 2h-5" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M10 29H5a2 2 0 0 1-2-2v-5" stroke="currentColor" stroke-width="1.4"/>
+        <path d="M10 12.5v-1a2 2 0 0 1 2-2h1.5M18.5 9.5H20a2 2 0 0 1 2 2v1M22 19.5v1a2 2 0 0 1-2 2h-1.5M13.5 22.5H12a2 2 0 0 1-2-2v-1" stroke="currentColor" stroke-width="1.2" opacity=".55"/>
+        <circle cx="16" cy="16" r="1.6" fill="currentColor"/>
+      </svg>
+      <div class="wordmark">FaceGate <span>/ Live</span></div>
+      <div class="node" id="nodetag">PI ZERO 2 W · CAM 01</div>
+    </div>
+    <div class="topright">
+      <span class="conn" id="conn"><i></i><span id="connlabel">CONNECTING</span></span>
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="layout">
+
+    <section class="stage">
+      <div class="frame" id="frame" title="Click for fullscreen (F)">
+        <img id="feed" src="/stream.mjpg" alt="Live camera feed" autoplay>
+        <span class="corner tl"></span><span class="corner tr"></span>
+        <span class="corner bl"></span><span class="corner br"></span>
+
+        <div class="hud top">
+          <span class="tag live" id="livetag">● LIVE</span>
+          <span class="tag" id="resTag">640 × 480 · 60 FPS</span>
+        </div>
+
+        <div class="hud bottom">
+          <div class="metrics">
+            <div class="metric"><b id="mFps">--</b><span>View FPS</span></div>
+            <div class="metric"><b id="mCap">--</b><span>Capture</span></div>
+            <div class="metric hot"><b id="mInf">--<em>ms</em></b><span>Inference</span></div>
+            <div class="metric"><b id="mFaces">--</b><span id="mFacesLabel">Faces</span></div>
+          </div>
+          <div class="subject">
+            <div class="who" id="subjName">—</div>
+            <div class="score" id="subjScore">AWAITING SUBJECT</div>
+          </div>
+        </div>
+
+        <div class="lost" id="lost">
+          <b>SIGNAL LOST</b>
+          <span>Reconnecting to the Pi camera…</span>
+          <div class="line"></div>
+        </div>
+      </div>
+
+      <div class="stagefoot">
+        <span>Local inference · frames never leave this machine</span>
+        <span class="right"><b id="deviceFoot">—</b> · <span id="modelFoot">—</span></span>
+      </div>
+    </section>
+
+    <aside class="rail">
+
+      <section class="card">
+        <div class="cardhead"><h2>System</h2><span class="meta" id="uptime">—</span></div>
+        <div class="state" id="stateBox"><b id="stateText">BOOT</b><span class="sub" id="stateSub">initializing</span></div>
+        <div class="grid2">
+          <div class="kv"><span class="k">Model</span><span class="v" id="model">—</span></div>
+          <div class="kv"><span class="k">Device</span><span class="v good" id="device">—</span></div>
+          <div class="kv"><span class="k">Identity</span><span class="v" id="identities">—</span></div>
+          <div class="kv"><span class="k">Threshold</span><span class="v" id="threshold">—</span></div>
+          <div class="kv"><span class="k">Matches</span><span class="v" id="matches">—</span></div>
+          <div class="kv"><span class="k">Capture</span><span class="v" id="capture">—</span></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead"><h2>Last match</h2><span class="meta" id="matchTime">—</span></div>
+        <div class="matchname idle" id="matchName">No match yet</div>
+        <div class="matchsub" id="matchSub">Recognition is armed</div>
+        <div class="simrow">
+          <span class="num" id="simNum">—<small>/1</small></span>
+          <span class="thr" id="simThr">THRESHOLD —</span>
+        </div>
+        <div class="bar">
+          <div class="fill" id="simFill"></div>
+          <div class="mark" id="simMark" style="left: 48%"></div>
+        </div>
+        <div class="matchfoot"><span>Cosine similarity</span><span id="matchTotal">— total</span></div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead"><h2>Enroll subject</h2><span class="meta">5 samples</span></div>
+        <div class="enrollrow">
+          <input class="field" id="ename" placeholder="Full name" maxlength="40" autocomplete="off" spellcheck="false">
+          <button class="btn" id="ebtn" onclick="startEnroll()">Start</button>
+        </div>
+        <div class="pips" id="pips"></div>
+        <div class="enrollfoot">
+          <span class="hint" id="eprog">Press <b>E</b> to focus · look straight at the camera</span>
+          <button class="link" id="ecancel" onclick="cancelEnroll()" hidden>Cancel</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="cardhead"><h2>Identities</h2><span class="meta" id="idcount">0 enrolled</span></div>
+        <div class="idlist" id="idlist"><span class="empty">No identities yet — enroll the first subject.</span></div>
+        <p class="cardnote">Embeddings stored locally · SQLite</p>
+      </section>
+
+      <div class="foot">
+        <span>127.0.0.1 · Loopback only</span>
+        <span>No upload · No frames stored</span>
+      </div>
+
+    </aside>
+  </main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const state = { lastMatchKey: "", enroll: null, lastState: "", identities: [], identitiesKey: "", editingId: null, confirmId: null };
+
+  function fmtUptime(sec) {
+    if (sec == null) return "—";
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = Math.floor(sec % 60);
+    if (h) return `${h}h ${String(m).padStart(2, "0")}m`;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function shortDevice(d) {
+    if (!d) return "—";
+    if (/CUDA/i.test(d)) return "CUDA";
+    if (/CPU/i.test(d)) return "CPU";
+    return String(d).split(" (")[0];
+  }
+
+  function toast(msg, isError) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.className = "toast show" + (isError ? " err" : "");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { t.className = "toast" + (isError ? " err" : ""); }, 3200);
+  }
+
+  function setConn(mode, label) {
+    const c = $("conn");
+    c.className = "conn" + (mode ? " " + mode : "");
+    $("connlabel").textContent = label;
+  }
+
+  function buildPips(needed) {
+    const box = $("pips");
+    box.innerHTML = "";
+    for (let i = 0; i < needed; i++) {
+      const p = document.createElement("span");
+      p.className = "pip";
+      box.appendChild(p);
+    }
+  }
+
+  function syncEnrollBtn() {
+    const collecting = state.enroll && state.enroll.state === "collecting";
+    $("ebtn").disabled = !!collecting || !$("ename").value.trim();
+  }
+
+  function renderEnroll(e) {
+    const pips = $("pips").children;
+    const cancel = $("ecancel");
+    const prog = $("eprog");
+    if (!e) {
+      for (const p of pips) p.classList.remove("on");
+      cancel.hidden = true;
+      prog.className = "hint";
+      prog.innerHTML = "Press <b>E</b> to focus · look straight at the camera";
+      syncEnrollBtn();
+      return;
+    }
+    if (e.needed !== pips.length) buildPips(e.needed);
+    for (let i = 0; i < pips.length; i++) pips[i].classList.toggle("on", i < e.collected);
+    if (e.state === "collecting") {
+      cancel.hidden = false;
+      prog.className = "hint";
+      prog.textContent = `Collecting ${e.collected}/${e.needed} — hold still`;
+    } else if (e.state === "done") {
+      cancel.hidden = true;
+      prog.className = "hint ok";
+      prog.textContent = `Enrolled ${e.name} · ${String(e.identity_id).slice(0, 8)}…`;
+      toast(`Subject enrolled: ${e.name}`);
+    } else if (e.state === "failed") {
+      cancel.hidden = true;
+      prog.className = "hint err";
+      prog.textContent = e.error || "Enrollment failed — try again.";
+      toast(e.error || "Enrollment failed", true);
+    }
+    syncEnrollBtn();
+  }
+
+  const ICON_EDIT = "<svg viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'><path d='M11.2 2.3l2.5 2.5L5.3 13.2 2.5 14l.8-2.8 7.9-8.9z'/></svg>";
+  const ICON_TRASH = "<svg viewBox='0 0 16 16' fill='none' stroke='currentColor' stroke-width='1.3' stroke-linecap='round'><path d='M2.5 4.2h11M6 4.2V2.5h4v1.7M4.2 4.2l.6 9.3h6.4l.6-9.3M6.6 6.6v4.4M9.4 6.6v4.4'/></svg>";
+
+  function renderIdentities(items) {
+    const box = $("idlist");
+    if (!items.length) {
+      box.innerHTML = '<span class="empty">No identities yet — enroll the first subject.</span>';
+      state.editingId = null;
+      state.confirmId = null;
+      return;
+    }
+    box.innerHTML = items.map((it, i) => {
+      const id = escapeHtml(it.id);
+      const idx = String(i + 1).padStart(2, "0");
+      if (state.editingId === it.id) {
+        return `<div class="idrow" data-id="${id}"><span class="idx">${idx}</span>` +
+          `<div class="idedit"><input class="field mini" id="edit-${id}" value="${escapeHtml(it.name)}" maxlength="40" ` +
+          `spellcheck="false" autocomplete="off"><button class="btn mini" data-action="save" data-id="${id}">Save</button>` +
+          `<button class="link" data-action="cancel">Esc</button></div></div>`;
+      }
+      if (state.confirmId === it.id) {
+        return `<div class="idrow" data-id="${id}"><span class="idx">${idx}</span>` +
+          `<span class="idconfirm">Delete <b>${escapeHtml(it.name)}</b>?<br>Embedding is removed permanently.</span>` +
+          `<button class="link danger" data-action="delete" data-id="${id}">Delete</button>` +
+          `<button class="link" data-action="cancel">No</button></div>`;
+      }
+      const bits = [];
+      if (it.samples) bits.push(`${it.samples} samples`);
+      if (it.created) bits.push(it.created);
+      return `<div class="idrow" data-id="${id}"><span class="idx">${idx}</span>` +
+        `<div class="idmain"><span class="idname">${escapeHtml(it.name)}</span>` +
+        `<span class="idmeta">${escapeHtml(bits.join(" · ") || "stored locally")}</span></div>` +
+        `<button class="iconbtn" data-action="edit" data-id="${id}" title="Rename">${ICON_EDIT}</button>` +
+        `<button class="iconbtn danger" data-action="askdel" data-id="${id}" title="Delete">${ICON_TRASH}</button></div>`;
+    }).join("");
+    if (state.editingId) {
+      const input = $("edit-" + state.editingId);
+      if (input) { input.focus(); input.select(); }
+    }
+  }
+
+  async function saveIdentity(id, name) {
+    if (!name.trim()) { toast("Name cannot be empty", true); return; }
+    const r = await fetch("/identities/" + encodeURIComponent(id), {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || "Rename failed", true); return; }
+    state.editingId = null;
+    state.identities = state.identities.map((it) => it.id === id ? { ...it, name: j.name } : it);
+    state.identitiesKey = "";
+    renderIdentities(state.identities);
+    toast(`Renamed to ${j.name}`);
+    tick();
+  }
+
+  async function deleteIdentity(id, name) {
+    const r = await fetch("/identities/" + encodeURIComponent(id), { method: "DELETE" });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || "Delete failed", true); return; }
+    state.confirmId = null;
+    state.identities = state.identities.filter((it) => it.id !== id);
+    state.identitiesKey = "";
+    renderIdentities(state.identities);
+    toast(`Deleted ${name}`);
+    tick();
+  }
+
+  $("idlist").addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-action]");
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const action = btn.dataset.action;
+    if (action === "edit") {
+      state.editingId = id;
+      state.confirmId = null;
+      renderIdentities(state.identities);
+    } else if (action === "askdel") {
+      state.confirmId = id;
+      state.editingId = null;
+      renderIdentities(state.identities);
+    } else if (action === "cancel") {
+      state.editingId = null;
+      state.confirmId = null;
+      renderIdentities(state.identities);
+    } else if (action === "save") {
+      const input = $("edit-" + id);
+      saveIdentity(id, input ? input.value : "");
+    } else if (action === "delete") {
+      const item = state.identities.find((it) => it.id === id);
+      deleteIdentity(id, item ? item.name : "identity");
+    }
+  });
+
+  $("idlist").addEventListener("keydown", (ev) => {
+    if (!ev.target.matches(".idedit input")) return;
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      const row = ev.target.closest(".idrow");
+      saveIdentity(row.dataset.id, ev.target.value);
+    } else if (ev.key === "Escape") {
+      state.editingId = null;
+      renderIdentities(state.identities);
+    }
+  });
+
+  async function tick() {
+    try {
+      const r = await fetch("/status.json", { cache: "no-store" });
+      if (!r.ok) throw new Error("status " + r.status);
+      const s = await r.json();
+      const isLive = s.state === "live";
+      const isErr = typeof s.state === "string" && s.state.startsWith("camera error");
+
+      setConn(isLive ? "live" : (isErr ? "bad" : ""), isLive ? "LIVE" : (isErr ? "RELINK" : "STANDBY"));
+      $("stateText").textContent = isLive ? "LIVE" : (isErr ? "RELINK" : String(s.state || "BOOT").toUpperCase());
+      $("stateSub").textContent = isLive ? "pipeline nominal" : (isErr ? "camera reconnecting" : "initializing");
+      $("stateBox").className = "state " + (isLive ? "live" : (isErr ? "bad" : ""));
+      $("uptime").textContent = fmtUptime(s.uptime_s);
+      $("model").textContent = s.model || "—";
+      $("device").textContent = shortDevice(s.device);
+      $("device").title = s.device || "";
+      $("identities").textContent = s.identities ?? "—";
+      $("threshold").textContent = s.threshold != null ? Number(s.threshold).toFixed(2) : "—";
+      $("matches").textContent = s.matches_total ?? "—";
+      $("capture").textContent = s.capture_fps ? s.capture_fps.toFixed(0) + " FPS" : "—";
+      $("modelFoot").textContent = s.model || "—";
+      $("deviceFoot").textContent = shortDevice(s.device);
+      const w = s.width || 640, h = s.height || 480;
+      $("resTag").textContent = `${w} × ${h} · ${s.view_fps ? s.view_fps.toFixed(0) : "—"} FPS OUT`;
+
+      $("mFps").textContent = s.view_fps ? s.view_fps.toFixed(0) : "--";
+      $("mCap").textContent = s.capture_fps ? s.capture_fps.toFixed(0) : "--";
+      $("mInf").innerHTML = `${s.infer_ms ? Number(s.infer_ms).toFixed(0) : "--"}<em>ms</em>`;
+      $("mFaces").textContent = s.faces ?? "--";
+      $("mFacesLabel").textContent = s.faces === 1 ? "Face" : "Faces";
+
+      const lm = s.last_match;
+      const key = lm ? `${lm.name}|${lm.score}|${lm.time}` : "";
+      if (key !== state.lastMatchKey) {
+        state.lastMatchKey = key;
+        if (lm) {
+          $("matchName").textContent = lm.name;
+          $("matchName").className = "matchname";
+          $("matchSub").textContent = "Identity confirmed";
+          $("matchTime").textContent = lm.time;
+          $("simNum").innerHTML = `${Number(lm.score).toFixed(3)}<small>/1</small>`;
+          $("simFill").style.width = `${Math.max(0, Math.min(1, lm.score)) * 100}%`;
+          $("subjName").textContent = lm.name;
+          $("subjScore").textContent = `SIMILARITY ${Number(lm.score).toFixed(3)}`;
+        } else {
+          $("matchName").textContent = "No match yet";
+          $("matchName").className = "matchname idle";
+          $("matchSub").textContent = "Recognition is armed";
+          $("matchTime").textContent = "—";
+          $("simNum").innerHTML = `—<small>/1</small>`;
+          $("simFill").style.width = "0%";
+          $("subjName").textContent = "—";
+          $("subjScore").textContent = "AWAITING SUBJECT";
+        }
+      }
+      $("matchTotal").textContent = `${s.matches_total ?? 0} matches`;
+      const thr = s.threshold != null ? Number(s.threshold) : 0.48;
+      $("simThr").textContent = `THRESHOLD ${thr.toFixed(2)}`;
+      $("simMark").style.left = `${Math.max(0, Math.min(1, thr)) * 100}%`;
+
+      const items = Array.isArray(s.identity_list) ? s.identity_list : [];
+      $("idcount").textContent = `${items.length} enrolled`;
+      const idKey = JSON.stringify(items);
+      if (idKey !== state.identitiesKey) {
+        state.identitiesKey = idKey;
+        state.identities = items;
+        renderIdentities(items);
+      }
+
+      const e = s.enroll || null;
+      if (JSON.stringify(e) !== JSON.stringify(state.enroll)) {
+        state.enroll = e;
+        renderEnroll(e);
+      }
+
+      state.lastState = s.state;
+      $("lost").classList.toggle("show", !!isErr);
+      $("livetag").style.opacity = isLive ? "1" : ".35";
+    } catch (err) {
+      setConn("bad", "OFFLINE");
+      $("stateText").textContent = "OFFLINE";
+      $("stateSub").textContent = "dashboard unreachable";
+      $("stateBox").className = "state bad";
+      $("lost").classList.add("show");
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async function startEnroll() {
+    const input = $("ename");
+    const name = input.value.trim();
+    if (!name) { input.focus(); toast("Enter a name first", true); return; }
+    const r = await fetch("/enroll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, samples: 5 })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(j.error || "Enrollment failed", true); return; }
+    input.value = "";
+    toast(`Collecting samples for ${name}…`);
+  }
+
+  async function cancelEnroll() {
+    await fetch("/enroll/cancel", { method: "POST" });
+    toast("Enrollment cancelled");
+  }
+
+  function fullscreen() {
+    const f = $("frame");
+    if (document.fullscreenElement) document.exitFullscreen();
+    else f.requestFullscreen?.();
+  }
+
+  const feed = $("feed");
+  feed.addEventListener("error", () => $("lost").classList.add("show"));
+  feed.addEventListener("load", () => $("lost").classList.remove("show"));
+  $("frame").addEventListener("click", fullscreen);
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target.matches("input, textarea")) {
+      if (e.key === "Escape") e.target.blur();
+      return;
+    }
+    if (e.key === "e" || e.key === "E") { e.preventDefault(); $("ename").focus(); }
+    if (e.key === "f" || e.key === "F") { e.preventDefault(); fullscreen(); }
+    if (e.key === "Escape" && state.enroll?.state === "collecting") cancelEnroll();
+  });
+
+  setInterval(() => {
+    $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+  }, 500);
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+
+  buildPips(5);
+  $("ename").addEventListener("input", syncEnrollBtn);
+  syncEnrollBtn();
+  setInterval(tick, 450);
+  tick();
+</script>
+</body>
+</html>

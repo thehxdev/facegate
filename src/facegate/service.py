@@ -255,35 +255,40 @@ class FaceGateService:
         x1, y1 = max(0, x), max(0, y)
         x2, y2 = min(w_img, x + w), min(h_img, y + h)
 
-        # Bounding box
-        cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+        # Thin box plus corner brackets: readable over any scene, HUD-like.
+        cv2.rectangle(image, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
+        seg = max(10, min(w, h) // 6)
+        for px, py, dx, dy in ((x1, y1, 1, 1), (x2, y1, -1, 1), (x1, y2, 1, -1), (x2, y2, -1, -1)):
+            cv2.line(image, (px, py), (px + dx * seg, py), color, 2, cv2.LINE_AA)
+            cv2.line(image, (px, py), (px, py + dy * seg), color, 2, cv2.LINE_AA)
 
         # Landmarks
         for point in face.landmarks:
             px, py = int(point[0]), int(point[1])
             if 0 <= px < w_img and 0 <= py < h_img:
-                cv2.circle(image, (px, py), 2, (0, 255, 255), -1)
+                cv2.circle(image, (px, py), 1, color, -1, cv2.LINE_AA)
 
-        # Label background pill
+        # Label pill
         font = cv2.FONT_HERSHEY_SIMPLEX
-        font_scale = 0.55
+        font_scale = 0.5
         thickness = 1
         (txt_w, txt_h), baseline = cv2.getTextSize(label, font, font_scale, thickness)
-        label_y = max(y1 - 6, txt_h + 4)
-        cv2.rectangle(
-            image,
-            (x1, label_y - txt_h - 4),
-            (x1 + txt_w + 6, label_y + baseline - 2),
-            color,
-            -1,
-        )
+        pad_x, pad_y = 7, 5
+        lx1 = x1
+        ly2 = y1 - 6
+        ly1 = ly2 - txt_h - pad_y * 2
+        if ly1 < 0:
+            ly1 = y1 + 6
+            ly2 = ly1 + txt_h + pad_y * 2
+        lx2 = min(w_img - 1, lx1 + txt_w + pad_x * 2)
+        cv2.rectangle(image, (lx1, ly1), (lx2, ly2), color, -1, cv2.LINE_AA)
         cv2.putText(
             image,
             label,
-            (x1 + 3, label_y - 2),
+            (lx1 + pad_x, ly2 - pad_y - 1),
             font,
             font_scale,
-            (0, 0, 0),
+            (10, 12, 5),
             thickness,
             cv2.LINE_AA,
         )

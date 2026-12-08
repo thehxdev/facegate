@@ -78,6 +78,7 @@ class FaceDatabase:
                 """,
                 (record_id, name.strip(), emb_bytes, created_at, meta_json),
             )
+        self._checkpoint()
 
         return IdentityRecord(
             id=record_id,
@@ -134,7 +135,35 @@ class FaceDatabase:
         """Delete an identity record by ID. Returns True if a record was deleted."""
         with self._conn:
             cursor = self._conn.execute("DELETE FROM identities WHERE id = ?", (identity_id,))
-            return cursor.rowcount > 0
+            deleted = cursor.rowcount > 0
+        self._checkpoint()
+        return deleted
+
+    def rename_identity(self, identity_id: str, name: str) -> bool:
+        """Rename an identity. Rejects empty or duplicate names."""
+        clean = name.strip()
+        if not clean:
+            raise ValueError("Identity name cannot be empty.")
+        cursor = self._conn.execute(
+            "SELECT id FROM identities WHERE lower(name) = lower(?) AND id <> ?",
+            (clean, identity_id),
+        )
+        if cursor.fetchone() is not None:
+            raise ValueError("Another identity already uses that name.")
+        with self._conn:
+            result = self._conn.execute(
+                "UPDATE identities SET name = ? WHERE id = ?", (clean, identity_id)
+            )
+            changed = result.rowcount > 0
+        self._checkpoint()
+        return changed
+
+    def _checkpoint(self) -> None:
+        """Fold the WAL into the main database so committed rows survive restarts."""
+        try:
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
 
     def count(self) -> int:
         """Return total number of registered identities."""

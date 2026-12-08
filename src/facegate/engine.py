@@ -71,31 +71,49 @@ def resolve_model_name(requested_name: str = DEFAULT_MODEL_NAME, root_dir: Optio
     if requested_name != "antelopev2_34g":
         return requested_name
 
-    target_dir = base_dir / requested_name
-    if target_dir.is_dir() and (target_dir / "det_34g.onnx").exists() and (target_dir / "glintr100.onnx").exists():
+    # InsightFace's FaceAnalysis(root=...) appends "models", so packs may live
+    # either directly under the root or under root/models.
+    roots = [base_dir]
+    nested = base_dir / "models"
+    if nested.is_dir():
+        roots.append(nested)
+
+    def pack_dir(name: str) -> Optional[Path]:
+        for root in roots:
+            candidate = root / name
+            if candidate.is_dir():
+                return candidate
+        return None
+
+    target_dir = pack_dir(requested_name)
+    if target_dir and (target_dir / "det_34g.onnx").exists() and (target_dir / "glintr100.onnx").exists():
         return "antelopev2_34g"
 
     # Auto-assemble if components are available
-    if (base_dir / "antelopev2").is_dir() and (base_dir / "scrfd_34g_kps.onnx").is_file():
+    antelope = pack_dir("antelopev2")
+    scrfd = next((root / "scrfd_34g_kps.onnx" for root in roots if (root / "scrfd_34g_kps.onnx").is_file()), None)
+    if antelope is not None and scrfd is not None:
         try:
+            target_dir = antelope.parent / requested_name
             target_dir.mkdir(parents=True, exist_ok=True)
             import shutil
 
             for fname in ["glintr100.onnx", "2d106det.onnx", "1k3d68.onnx", "genderage.onnx"]:
-                src = base_dir / "antelopev2" / fname
+                src = antelope / fname
                 dest = target_dir / fname
                 if src.exists() and not dest.exists():
                     shutil.copy2(src, dest)
             if not (target_dir / "det_34g.onnx").exists():
-                shutil.copy2(base_dir / "scrfd_34g_kps.onnx", target_dir / "det_34g.onnx")
+                shutil.copy2(scrfd, target_dir / "det_34g.onnx")
             return "antelopev2_34g"
         except Exception:
             pass
 
     # Installed fallbacks
-    if (base_dir / "buffalo_34g" / "det_34g.onnx").exists():
+    buffalo = pack_dir("buffalo_34g")
+    if buffalo and (buffalo / "det_34g.onnx").exists():
         return "buffalo_34g"
-    if (base_dir / "antelopev2" / "glintr100.onnx").exists():
+    if antelope is not None and (antelope / "glintr100.onnx").exists():
         return "antelopev2"
     return "buffalo_l"
 

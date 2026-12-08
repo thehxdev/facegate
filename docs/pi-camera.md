@@ -83,24 +83,29 @@ FACE_GATE_MODELS_ROOT=/path/to/models .venv/bin/python scripts/live_view.py \
   --db /path/to/facegate.db --model-name buffalo_l --det-size 480 --port 8000
 ```
 
-Open `http://127.0.0.1:8000` for the live annotated feed, counters, and an
+Open `http://127.0.0.1:8000` for the live annotated feed, counters, an
 enrollment box (name + Start) that collects 5 samples without dropping the
-stream. The server binds loopback only and keeps frames in memory.
+stream, and a managed identity list with inline rename/delete. The server binds
+loopback only and keeps frames in memory.
 
 ## Frame rate
 
-`FPS` (default 60) controls capture and encode rate. Measured on the Pi Zero 2 W
+`FPS` (default 50) controls capture and encode rate. Measured on the Pi Zero 2 W
 with the OV5647 over Wi-Fi and the SSH tunnel:
 
-- MJPEG 640x480@60: 61-65 fps, 150-172% CPU (1.5 cores), 61 C, ~4-5 Mbit/s
+- MJPEG 640x480@50: 52-53 fps sustained, ~133% CPU (1.3 cores), 47-48 C
+- MJPEG 640x480@60: 61-65 fps while healthy, 150-172% CPU; after repeated
+  sender restarts the ISP can fail with `Failed to queue buffer for ISP Input`,
+  so 60 is not a stable default on this unit
 - H.264 640x480@60: 61 fps, 39% CPU
 - H.264 1296x972@30: 29 fps, 27% CPU
 - H.264 1920x1080@30: 29 fps, 22% CPU
 - SSH tunnel throughput Pi -> laptop: ~1.4 MB/s (11 Mbit/s)
 
-MJPEG at 60 fps is the default: the Pi sustains it, and the laptop decodes it
-with plain OpenCV. The measured end-to-end rate through the dashboard is
-60-63 fps at 640x480, quality 80.
+MJPEG at 50 fps is the default: it stays above the 50 fps target, survives
+dashboard reconnects, and keeps the Pi below 50 C with `throttled=0x0`. The
+measured end-to-end rate through the dashboard is 52-53 fps at 640x480,
+quality 80.
 
 Bottlenecks, in order:
 

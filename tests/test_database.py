@@ -72,6 +72,26 @@ def test_delete_identity(temp_db):
     assert temp_db.delete_identity(record.id) is False
 
 
+def test_rename_identity(temp_db):
+    emb = np.ones(128, dtype=np.float32)
+    record = temp_db.save_identity("Alice", emb)
+
+    assert temp_db.rename_identity(record.id, "  Alicia  ") is True
+    assert temp_db.get_identity(record.id).name == "Alicia"
+    assert temp_db.rename_identity("missing-id", "Nobody") is False
+
+
+def test_rename_rejects_duplicate_and_empty(temp_db):
+    emb = np.ones(128, dtype=np.float32)
+    temp_db.save_identity("Alice", emb)
+    bob = temp_db.save_identity("Bob", emb)
+
+    with pytest.raises(ValueError, match="already uses that name"):
+        temp_db.rename_identity(bob.id, "alice")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        temp_db.rename_identity(bob.id, "   ")
+
+
 def test_save_invalid_name(temp_db):
     emb = np.ones(128, dtype=np.float32)
     with pytest.raises(ValueError, match="Identity name cannot be empty"):

@@ -16,7 +16,7 @@ set -uo pipefail
 PORT="${1:-8080}"
 WIDTH="${2:-640}"
 HEIGHT="${3:-480}"
-FPS="${4:-60}"
+FPS="${4:-50}"
 
 CHILD=0
 
