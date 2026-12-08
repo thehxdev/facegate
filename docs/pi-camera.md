@@ -93,7 +93,7 @@ loopback only and keeps frames in memory.
 `FPS` (default 50) controls capture and encode rate. Measured on the Pi Zero 2 W
 with the OV5647 over Wi-Fi and the SSH tunnel:
 
-- MJPEG 640x480@50: 52-53 fps sustained, ~133% CPU (1.3 cores), 47-48 C
+- MJPEG 640x480@50: 52-53 fps sustained, ~133% CPU (1.3 cores), 48-60 C
 - MJPEG 640x480@60: 61-65 fps while healthy, 150-172% CPU; after repeated
   sender restarts the ISP can fail with `Failed to queue buffer for ISP Input`,
   so 60 is not a stable default on this unit
@@ -103,8 +103,8 @@ with the OV5647 over Wi-Fi and the SSH tunnel:
 - SSH tunnel throughput Pi -> laptop: ~1.4 MB/s (11 Mbit/s)
 
 MJPEG at 50 fps is the default: it stays above the 50 fps target, survives
-dashboard reconnects, and keeps the Pi below 50 C with `throttled=0x0`. The
-measured end-to-end rate through the dashboard is 52-53 fps at 640x480,
+dashboard reconnects, and keeps `throttled=0x0` (48-60 C under sustained load).
+The measured end-to-end rate through the dashboard is 52-53 fps at 640x480,
 quality 80.
 
 Bottlenecks, in order:
