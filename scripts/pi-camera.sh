@@ -5,7 +5,7 @@
 # Raspberry Pi OS, and the sender script is fed over SSH stdin.
 #
 # Usage:
-#   PI_HOST=pi@10.108.168.231 ./scripts/pi-camera.sh start
+#   PI_HOST=pi@raspberrypi.local ./scripts/pi-camera.sh start
 #   ./scripts/pi-camera.sh status
 #   ./scripts/pi-camera.sh stop
 #
@@ -18,7 +18,7 @@ WORK_DIR="${FACE_GATE_WORK_DIR:-$(cd "${REPO_DIR}/.." && pwd)}"
 RUN_DIR="${WORK_DIR}/run"
 LOG_DIR="${WORK_DIR}/logs"
 
-PI_HOST="${PI_HOST:-pi@10.108.168.231}"
+PI_HOST="${PI_HOST:-pi@raspberrypi.local}"
 LOCAL_PORT="${LOCAL_PORT:-8080}"
 REMOTE_PORT="${REMOTE_PORT:-8080}"
 WIDTH="${WIDTH:-640}"

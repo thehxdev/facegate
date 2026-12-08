@@ -28,7 +28,7 @@ Pi camera (OV5647)
 ## Start / stop
 
 ```bash
-# Start tunnel + sender (defaults: pi@10.108.168.231, 640x480@60, port 8080)
+# Start tunnel + sender (defaults: pi@raspberrypi.local, 640x480@50, port 8080)
 PI_HOST=pi@raspberrypi.local ./scripts/pi-camera.sh start
 
 # If the Pi is attached as a USB Ethernet gadget:
