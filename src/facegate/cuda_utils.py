@@ -63,6 +63,33 @@ def preload_cuda_libraries() -> bool:
     except ImportError:
         pass
 
+    # cuRAND / cuFFT / CUDA runtime / NVRTC are dlopen'd by the ORT CUDA
+    # provider as well; preload them so no system CUDA install is required.
+    for mod_name, lib_names in (
+        ("nvidia.cuda_runtime", ["libcudart.so.12"]),
+        ("nvidia.curand", ["libcurand.so.10"]),
+        ("nvidia.cufft", ["libcufft.so.11"]),
+        ("nvidia.cuda_nvrtc", ["libnvrtc.so.12"]),
+    ):
+        try:
+            import importlib
+
+            mod = importlib.import_module(mod_name)
+            mod_paths = getattr(mod, "__path__", [])
+            if not mod_paths:
+                continue
+            lib_dir = os.path.join(list(mod_paths)[0], "lib")
+            for lib_name in lib_names:
+                p = os.path.join(lib_dir, lib_name)
+                if os.path.exists(p):
+                    try:
+                        ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL)
+                        loaded_any = True
+                    except OSError:
+                        pass
+        except ImportError:
+            continue
+
     return loaded_any
 
 

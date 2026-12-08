@@ -12,7 +12,7 @@ the Pi.
 
 ```text
 Pi camera (OV5647)
-  -> libcamera-vid (MJPEG, 640x480@10)
+  -> libcamera-vid (MJPEG, 640x480@30)
   -> ffmpeg mpjpeg HTTP server on 127.0.0.1:8080   [Pi, loopback only]
   -> SSH tunnel (encrypted + key-authenticated)
   -> http://127.0.0.1:8080/stream.mjpg             [laptop]
@@ -28,7 +28,7 @@ Pi camera (OV5647)
 ## Start / stop
 
 ```bash
-# Start tunnel + sender (defaults: pi@10.108.168.231, 640x480@10, port 8080)
+# Start tunnel + sender (defaults: pi@10.108.168.231, 640x480@30, port 8080)
 PI_HOST=pi@raspberrypi.local ./scripts/pi-camera.sh start
 
 # If the Pi is attached as a USB Ethernet gadget:
@@ -61,7 +61,7 @@ FACE_GATE_MODELS_ROOT=/path/to/models uv run facegate register \
 ## Communication contract
 
 - Container: HTTP `multipart/x-mixed-replace; boundary=...` (MJPEG).
-- Frames: baseline JPEG, BGR 8-bit when decoded by OpenCV, 640x480, ~10 fps.
+- Frames: baseline JPEG, BGR 8-bit when decoded by OpenCV, 640x480, ~30 fps.
 - Endpoint: `GET /stream.mjpg`, exactly one client per sender instance
   (`ffmpeg -listen 1`); a supervisor loop restarts the sender after a client
   disconnects so the next connection succeeds within ~1-2 s.
@@ -73,7 +73,7 @@ FACE_GATE_MODELS_ROOT=/path/to/models uv run facegate register \
   `recognize` returns the matches collected so far.
 - Security: the HTTP server binds `127.0.0.1` on the Pi; transport is the SSH
   tunnel (key auth, encrypted). No credentials are placed in URLs or files.
-- Bandwidth: ~0.5-1.5 Mbit/s at 640x480@10 JPEG quality ~80.
+- Bandwidth: ~1.7 Mbit/s at 640x480@30 JPEG quality ~80 (measured over Wi-Fi).
 
 ## Live dashboard
 
@@ -87,8 +87,26 @@ Open `http://127.0.0.1:8000` for the live annotated feed, counters, and an
 enrollment box (name + Start) that collects 5 samples without dropping the
 stream. The server binds loopback only and keeps frames in memory.
 
+## Frame rate
+
+`FPS` (default 30) controls capture and encode rate. Measured on the Pi Zero 2 W
+with the OV5647 over Wi-Fi and the SSH tunnel:
+
+- MJPEG 640x480@30: 31 fps, 72-83% of one core, 54 C, ~1.7 Mbit/s
+- H.264 640x480@30: 31 fps, 28% CPU
+- H.264 1296x972@30: 29 fps, 27% CPU
+- H.264 1920x1080@30: 29 fps, 22% CPU
+- SSH tunnel throughput Pi -> laptop: ~1.4 MB/s (11 Mbit/s)
+
+MJPEG at 30 fps is the default because it needs no decoder on the laptop. The
+Pi's H.264 encoder is hardware-backed and much cheaper; if CPU or thermals
+matter, send H.264 and decode on the laptop
+(`ffmpeg -f h264 -i - -f mpjpeg -listen 1 http://127.0.0.1:8080/stream.mjpg`).
+Going above 30 fps does not help while recognition runs: inference caps the
+dashboard at roughly 30 fps for 640x480 frames.
+
 ## Notes
 
-- The Pi Zero 2 W handles MJPEG passthrough comfortably; inference runs on the
-  laptop, so the Pi never sees embeddings or the database.
+- The Pi Zero 2 W sustains 30 fps MJPEG at ~75% of one core; inference runs on
+  the laptop, so the Pi never sees embeddings or the database.
 - `--mirror` / `--flip` apply after decoding, as with a local webcam.

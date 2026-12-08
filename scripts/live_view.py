@@ -196,14 +196,17 @@ def display(hub: Hub, jpeg_quality: int) -> None:
     fps = 0.0
     last_t = time.time()
     frames = 0
+    last_seq = -1
     while not hub.stop:
         with hub.lock:
-            frame = None if hub.frame is None else hub.frame.copy()
+            if hub.seq == last_seq:
+                hub.lock.wait(0.5)
+            if hub.seq == last_seq or hub.frame is None:
+                continue
+            last_seq = hub.seq
+            frame = hub.frame.copy()
             anns = list(hub.annotations)
             status = dict(hub.status)
-        if frame is None:
-            time.sleep(0.05)
-            continue
 
         for face, label, color in anns:
             FaceGateService._draw_face_overlay(frame, face, label, color)
@@ -224,7 +227,6 @@ def display(hub: Hub, jpeg_quality: int) -> None:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
         if ok:
             hub.set_jpeg(buf.tobytes())
-        time.sleep(0.03)
 
 
 PAGE = """<!doctype html>
