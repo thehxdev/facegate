@@ -94,7 +94,19 @@ class VideoCaptureStream(BaseCaptureStream):
         self._open()
 
     def _open_capture(self) -> cv2.VideoCapture:
-        cap = cv2.VideoCapture(self.device_index)
+        if is_network_source(self.device_index):
+            # OpenCV's FFmpeg backend otherwise waits ~30 s on a dead TCP stream,
+            # so one Wi-Fi hiccup turns into half a minute of "camera error".
+            cap = cv2.VideoCapture(
+                self.device_index,
+                cv2.CAP_FFMPEG,
+                [
+                    cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 4000,
+                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000,
+                ],
+            )
+        else:
+            cap = cv2.VideoCapture(self.device_index)
         if not cap.isOpened():
             cap.release()
             raise RuntimeError(

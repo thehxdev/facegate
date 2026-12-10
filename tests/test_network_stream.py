@@ -49,7 +49,7 @@ def test_is_network_source():
 
 def test_network_source_defaults_to_reconnect(monkeypatch):
     fake = FakeCapture([np.zeros((4, 4, 3), dtype=np.uint8)])
-    monkeypatch.setattr(capture_module.cv2, "VideoCapture", lambda src: fake)
+    monkeypatch.setattr(capture_module.cv2, "VideoCapture", lambda src, *a, **k: fake)
 
     stream = VideoCaptureStream("http://127.0.0.1:9/stream.mjpg")
     assert stream.reconnect_attempts == 5
@@ -58,7 +58,7 @@ def test_network_source_defaults_to_reconnect(monkeypatch):
 
 def test_local_source_defaults_to_no_reconnect(monkeypatch):
     fake = FakeCapture([np.zeros((4, 4, 3), dtype=np.uint8)])
-    monkeypatch.setattr(capture_module.cv2, "VideoCapture", lambda src: fake)
+    monkeypatch.setattr(capture_module.cv2, "VideoCapture", lambda src, *a, **k: fake)
 
     stream = VideoCaptureStream(0)
     assert stream.reconnect_attempts == 0
@@ -70,7 +70,7 @@ def test_reconnects_after_stream_failure(monkeypatch):
     second = FakeCapture([np.full((4, 4, 3), 2, dtype=np.uint8)] * 3)
     caps = [first, second]
 
-    def factory(source):
+    def factory(source, *args, **kwargs):
         return caps.pop(0)
 
     monkeypatch.setattr(capture_module.cv2, "VideoCapture", factory)
@@ -92,7 +92,7 @@ def test_gives_up_when_reconnect_fails(monkeypatch):
     first = FakeCapture([np.ones((4, 4, 3), dtype=np.uint8)])
     attempts = []
 
-    def factory(source):
+    def factory(source, *args, **kwargs):
         attempts.append(source)
         if len(attempts) == 1:
             return first
@@ -123,7 +123,7 @@ def test_reconnect_disabled_ends_stream(monkeypatch):
     fake = FakeCapture([np.zeros((4, 4, 3), dtype=np.uint8)], fail_after=1)
     calls = []
 
-    def factory(source):
+    def factory(source, *args, **kwargs):
         calls.append(source)
         return fake
 
@@ -135,3 +135,28 @@ def test_reconnect_disabled_ends_stream(monkeypatch):
 
     assert len(frames) == 1
     assert len(calls) == 1
+
+
+def test_network_source_uses_short_open_timeouts(monkeypatch):
+    """A dead link must fail in seconds, not OpenCV's default ~30 s."""
+    calls = []
+    fake = FakeCapture([np.zeros((4, 4, 3), dtype=np.uint8)])
+
+    def factory(source, *args, **kwargs):
+        calls.append((source, args, kwargs))
+        return fake
+
+    monkeypatch.setattr(capture_module.cv2, "VideoCapture", factory)
+
+    stream = VideoCaptureStream("http://127.0.0.1:8095/stream.mjpg")
+    stream.close()
+
+    source, args, _ = calls[0]
+    assert source == "http://127.0.0.1:8095/stream.mjpg"
+    params = args[1]
+    assert capture_module.cv2.CAP_PROP_OPEN_TIMEOUT_MSEC in params
+    assert capture_module.cv2.CAP_PROP_READ_TIMEOUT_MSEC in params
+    open_ms = params[params.index(capture_module.cv2.CAP_PROP_OPEN_TIMEOUT_MSEC) + 1]
+    read_ms = params[params.index(capture_module.cv2.CAP_PROP_READ_TIMEOUT_MSEC) + 1]
+    assert open_ms <= 5000
+    assert read_ms <= 5000
