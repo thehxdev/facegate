@@ -118,6 +118,8 @@
   .conn.live i { background: var(--accent); animation: pulse 2.4s ease-out infinite; }
   .conn.bad { color: var(--bad); border-color: rgba(255, 107, 90, .32); }
   .conn.bad i { background: var(--bad); }
+  .conn.warn { color: var(--warn); border-color: rgba(255, 180, 84, .32); }
+  .conn.warn i { background: var(--warn); }
 
   .clock {
     font: 12px/1 var(--mono);
@@ -210,6 +212,8 @@
   }
 
   .tag.live { color: var(--accent); border-color: rgba(215, 255, 95, .35); }
+  .tag.warn { color: var(--warn); border-color: rgba(255, 180, 84, .35); }
+  .tag.ok { color: var(--known); border-color: rgba(157, 255, 106, .32); }
 
   .hud.bottom {
     left: 18px; right: 18px; bottom: 16px;
@@ -348,7 +352,8 @@
   .state {
     display: flex;
     align-items: baseline;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 2px 10px;
     margin: 2px 0 12px;
   }
   .state b {
@@ -356,11 +361,20 @@
     font-weight: 600;
     letter-spacing: -.02em;
     line-height: 1;
+    flex: none;
   }
-  .state .sub { font: 10px/1 var(--mono); letter-spacing: .14em; color: var(--dim); text-transform: uppercase; }
+  .state .sub {
+    font: 10px/1.2 var(--mono);
+    letter-spacing: .14em;
+    color: var(--dim);
+    text-transform: uppercase;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
 
   .state.live b { color: var(--text); }
   .state.bad b { color: var(--bad); }
+  .state.warn b { color: var(--warn); font-size: 22px; letter-spacing: .01em; }
 
   .grid2 {
     display: grid;
@@ -746,6 +760,7 @@
 
         <div class="hud top">
           <span class="tag live" id="livetag">● LIVE</span>
+          <span class="tag warn" id="phaseTag">TRACKING</span>
           <span class="tag" id="resTag">640 × 480 · 60 FPS</span>
         </div>
 
@@ -1029,11 +1044,36 @@
       const s = await r.json();
       const isLive = s.state === "live";
       const isErr = typeof s.state === "string" && s.state.startsWith("camera error");
+      // The gate lives on the server; the HUD only mirrors it, so the
+      // idle -> tracking -> detection cycle cannot drift from the pipeline.
+      const phase = isLive ? (s.phase || "detection") : null;
+      const detecting = phase === "detection";
+      const warming = phase === "tracking";
+      const idle = phase === "idle";
+      const remaining = Number(s.tracking_remaining_s || 0);
 
-      setConn(isLive ? "live" : (isErr ? "bad" : ""), isLive ? "LIVE" : (isErr ? "RELINK" : "STANDBY"));
-      $("stateText").textContent = isLive ? "LIVE" : (isErr ? "RELINK" : String(s.state || "BOOT").toUpperCase());
-      $("stateSub").textContent = isLive ? "pipeline nominal" : (isErr ? "camera reconnecting" : "initializing");
-      $("stateBox").className = "state " + (isLive ? "live" : (isErr ? "bad" : ""));
+      if (idle) {
+        setConn("", "STANDBY");
+        $("stateText").textContent = "AWAITING";
+        $("stateSub").textContent = "no subject in view";
+        $("stateBox").className = "state";
+        $("phaseTag").textContent = "AWAITING SUBJECT";
+        $("phaseTag").className = "tag";
+      } else if (warming) {
+        setConn("warn", "TRACKING");
+        $("stateText").textContent = "TRACKING";
+        $("stateSub").textContent = `detection in ${remaining.toFixed(1)}s`;
+        $("stateBox").className = "state warn";
+        $("phaseTag").textContent = `TRACKING · ${remaining.toFixed(1)}s`;
+        $("phaseTag").className = "tag warn";
+      } else {
+        setConn(isLive ? "live" : (isErr ? "bad" : ""), isLive ? "LIVE" : (isErr ? "RELINK" : "STANDBY"));
+        $("stateText").textContent = isLive ? "LIVE" : (isErr ? "RELINK" : String(s.state || "BOOT").toUpperCase());
+        $("stateSub").textContent = isLive ? "pipeline nominal" : (isErr ? "camera reconnecting" : "initializing");
+        $("stateBox").className = "state " + (isLive ? "live" : (isErr ? "bad" : ""));
+        $("phaseTag").textContent = isLive ? "FACE DETECTION ACTIVE" : "OFFLINE";
+        $("phaseTag").className = "tag " + (isLive ? "ok" : "warn");
+      }
       $("uptime").textContent = fmtUptime(s.uptime_s);
       $("model").textContent = s.model || "—";
       $("device").textContent = shortDevice(s.device);
@@ -1050,8 +1090,8 @@
       $("mFps").textContent = s.view_fps ? s.view_fps.toFixed(0) : "--";
       $("mCap").textContent = s.capture_fps ? s.capture_fps.toFixed(0) : "--";
       $("mInf").innerHTML = `${s.infer_ms ? Number(s.infer_ms).toFixed(0) : "--"}<em>ms</em>`;
-      $("mFaces").textContent = s.faces ?? "--";
-      $("mFacesLabel").textContent = s.faces === 1 ? "Face" : "Faces";
+      $("mFaces").textContent = detecting ? (s.faces ?? "--") : "—";
+      $("mFacesLabel").textContent = detecting ? (s.faces === 1 ? "Face" : "Faces") : (warming ? "Tracking" : "Awaiting");
 
       const lm = s.last_match;
       const key = lm ? `${lm.name}|${lm.score}|${lm.time}` : "";

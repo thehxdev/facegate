@@ -29,6 +29,12 @@ from facegate.capture import VideoCaptureStream  # noqa: E402
 from facegate.database import FaceDatabase  # noqa: E402
 from facegate.engine import FaceEngine  # noqa: E402
 from facegate.service import FaceGateService  # noqa: E402
+from facegate.tracking import (  # noqa: E402
+    DEFAULT_TRACKING_DELAY,
+    TRACKING_PHASE,
+    DetectionGate,
+    PresenceTracker,
+)
 
 
 class Hub:
@@ -41,6 +47,7 @@ class Hub:
         self.jpeg = None
         self.jpeg_seq = 0
         self.annotations = []
+        self.tracking_boxes = []
         self.status = {"state": "starting"}
         self.enroll_job: dict | None = None
         self.stop = False
@@ -108,7 +115,15 @@ def load_identities(db_path: str):
         raise
 
 
-def inference(hub: Hub, engine: FaceEngine, db_path: str, threshold: float) -> None:
+def inference(
+    hub: Hub,
+    engine: FaceEngine,
+    db_path: str,
+    threshold: float,
+    tracking_delay: float = DEFAULT_TRACKING_DELAY,
+    gate: DetectionGate | None = None,
+    tracker: PresenceTracker | None = None,
+) -> None:
     identities = []
     db = None
     mtime = None
@@ -117,12 +132,25 @@ def inference(hub: Hub, engine: FaceEngine, db_path: str, threshold: float) -> N
     last_match = None
     infer_ms = 0.0
     faces_seen = 0
+    gate = gate if gate is not None else DetectionGate(tracking_delay)
+    tracker = tracker if tracker is not None else PresenceTracker()
+    last_phase = None
 
     while not hub.stop:
         frame, seq = hub.wait_frame(last_seq)
         if frame is None or seq == last_seq:
             continue
         last_seq = seq
+
+        # Each subject gets the warm-up: presence is tracked cheaply, and face
+        # detection only runs once the gate has tracked them for delay_s.
+        present = tracker.detect(frame)
+        gate.update(present)
+        if gate.phase == TRACKING_PHASE and last_phase != TRACKING_PHASE:
+            print(f"[*] Subject acquired — tracking {gate.delay_s:.1f}s before detection.")
+        if gate.detection_active and last_phase != "detection":
+            print("[*] Face detection active.")
+        last_phase = gate.phase
 
         try:
             with hub.lock:
@@ -137,8 +165,9 @@ def inference(hub: Hub, engine: FaceEngine, db_path: str, threshold: float) -> N
             identities = []
             last_match = None
 
+        detecting = gate.detection_active
         t0 = time.time()
-        faces = engine.detect_faces(frame)
+        faces = engine.detect_faces(frame) if detecting else []
         anns = []
         frame_matches = 0
 
@@ -194,10 +223,15 @@ def inference(hub: Hub, engine: FaceEngine, db_path: str, threshold: float) -> N
                 color = (79, 255, 212)
             anns.append((face, label, color))
 
-        infer_ms = (time.time() - t0) * 1000.0
+        infer_ms = (time.time() - t0) * 1000.0 if detecting else 0.0
 
         with hub.lock:
             hub.annotations = anns
+            hub.tracking_boxes = (
+                list(getattr(tracker, "boxes", []))
+                if gate.phase == TRACKING_PHASE
+                else []
+            )
             job_view = None
             if hub.enroll_job is not None:
                 job = hub.enroll_job
@@ -220,6 +254,7 @@ def inference(hub: Hub, engine: FaceEngine, db_path: str, threshold: float) -> N
                 "threshold": threshold,
                 "identities": len(identities),
                 "faces": len(faces),
+                **gate.snapshot(),
                 "faces_total": faces_seen,
                 "matches_total": matches_total,
                 "frame_matches": frame_matches,
@@ -259,9 +294,28 @@ def display(hub: Hub, jpeg_quality: int) -> None:
             last_seq = hub.seq
             frame = hub.frame.copy()
             anns = list(hub.annotations)
+            boxes = list(hub.tracking_boxes)
+            phase = hub.status.get("phase")
+            tracking_remaining = hub.status.get("tracking_remaining_s", 0.0)
 
         for face, label, color in anns:
             FaceGateService._draw_face_overlay(frame, face, label, color)
+
+        for bx, by, bw, bh in boxes:
+            cv2.rectangle(
+                frame, (bx, by), (bx + bw, by + bh), (255, 180, 84), 2
+            )
+
+        if phase == TRACKING_PHASE:
+            FaceGateService._draw_status_banner(
+                frame,
+                f"Tracking | detection in {float(tracking_remaining):.1f}s",
+                (255, 180, 84),
+            )
+        elif phase == "idle":
+            FaceGateService._draw_status_banner(
+                frame, "Awaiting subject", (140, 140, 140)
+            )
 
         frames += 1
         now = time.time()
@@ -440,6 +494,12 @@ def main() -> int:
     ap.add_argument("--threshold", type=float, default=None)
     ap.add_argument("--mirror", action="store_true")
     ap.add_argument("--jpeg-quality", type=int, default=80)
+    ap.add_argument(
+        "--tracking-delay",
+        type=float,
+        default=DEFAULT_TRACKING_DELAY,
+        help="Seconds each subject is tracked before detection starts (default: 3.0, 0 disables).",
+    )
     args = ap.parse_args()
 
     engine = FaceEngine(
@@ -456,7 +516,7 @@ def main() -> int:
     hub = Hub()
     threads = [
         threading.Thread(target=reader, args=(hub, args.camera, args.mirror), daemon=True),
-        threading.Thread(target=inference, args=(hub, engine, args.db, threshold), daemon=True),
+        threading.Thread(target=inference, args=(hub, engine, args.db, threshold, args.tracking_delay), daemon=True),
         threading.Thread(target=display, args=(hub, args.jpeg_quality), daemon=True),
     ]
     for t in threads:
