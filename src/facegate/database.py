@@ -57,7 +57,7 @@ class FaceDatabase:
         embedding: np.ndarray,
         meta: Optional[dict[str, Any]] = None,
     ) -> IdentityRecord:
-        """Persist a new identity with its 128-d facial embedding."""
+        """Persist a new identity with its facial embedding."""
         if not name or not name.strip():
             raise ValueError("Identity name cannot be empty.")
 
@@ -87,6 +87,34 @@ class FaceDatabase:
             created_at=created_at,
             meta=meta_dict,
         )
+
+    def save_identity_from_samples(
+        self,
+        name: str,
+        embeddings: list[np.ndarray],
+        meta: Optional[dict[str, Any]] = None,
+    ) -> IdentityRecord:
+        """Average enrollment samples into one normalized embedding and store it.
+
+        Both the CLI enrollment flow and the dashboard's in-stream enrollment
+        use this, so a face enrolled either way ends up byte-for-byte equivalent.
+        """
+        samples = [np.asarray(e, dtype=np.float32).reshape(-1) for e in embeddings]
+        if not samples:
+            raise ValueError("At least one embedding sample is required.")
+        dimensions = {s.size for s in samples}
+        if len(dimensions) != 1:
+            raise ValueError(f"Embedding samples have mixed dimensions: {sorted(dimensions)}")
+
+        mean_embedding = np.mean(np.vstack(samples), axis=0)
+        norm = np.linalg.norm(mean_embedding)
+        if norm > 1e-12:
+            mean_embedding = mean_embedding / norm
+
+        metadata = {"samples_collected": len(samples)}
+        if meta:
+            metadata.update(meta)
+        return self.save_identity(name=name, embedding=mean_embedding, meta=metadata)
 
     def get_identity(self, identity_id: str) -> Optional[IdentityRecord]:
         """Retrieve an identity record by unique ID."""

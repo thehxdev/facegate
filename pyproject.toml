@@ -1,7 +1,7 @@
 [project]
 name = "facegate"
 version = "0.1.0"
-description = "Add your description here"
+description = "PIR-triggered Pi camera with InsightFace recognition and a live dashboard"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -17,17 +17,19 @@ dependencies = [
     # ORT >=1.27 is built for CUDA 13; the 550 driver exposes CUDA 12.4.
     "onnxruntime-gpu>=1.26.0,<1.27",
     "opencv-python>=5.0.0.93",
+    "requests>=2.31",
+    "tqdm>=4.66",
 ]
 
 [project.scripts]
-facegate = "facegate:main"
+facegate = "facegate.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-module-root = "server/src"
+module-root = "src"
 
 [dependency-groups]
 dev = [
@@ -36,6 +38,7 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 filterwarnings = [
     "ignore::FutureWarning:insightface.*",
 ]

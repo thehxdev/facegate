@@ -143,7 +143,11 @@ class PresenceTracker:
 
     @staticmethod
     def _open_yunet(path: Optional[str], score_threshold: float):
-        candidate = Path(path) if path else Path("models/face_detection_yunet_2023mar.onnx")
+        # Imported lazily so importing facegate.tracking stays lightweight
+        # (the model manager pulls in the download stack).
+        from facegate.model_manager import OPENCV_YUNET_FILENAME, get_opencv_models_dir
+
+        candidate = Path(path) if path else get_opencv_models_dir() / OPENCV_YUNET_FILENAME
         if not candidate.exists() or not hasattr(cv2, "FaceDetectorYN"):
             return None
         try:

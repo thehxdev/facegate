@@ -5,7 +5,8 @@ it sees movement, so the software never has to look at pixels to decide whether
 somebody is there. This module holds the parts that can be reasoned about
 without the hardware:
 
-* :class:`PirConfig`     - the ``motion_detection`` block of the project config.
+* :class:`PirConfig`    - the ``motion_detection.pir`` block of the config.
+* :class:`CameraConfig` - the ``camera`` block (libcamera-vid + HTTP defaults).
 * :class:`MotionSession` - the idle -> active -> idle state machine driven by
   edges and time, returning the actions the caller must perform (start/stop the
   camera). It has no GPIO, no threads and an injectable clock, so it is fully
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -26,23 +27,7 @@ WARMING = "warming"
 IDLE = "idle"
 ACTIVE = "active"
 
-DEFAULT_CONFIG_PATH = Path("pi-config/facegate.json")
-
-DEFAULT_MOTION_CONFIG = {
-    "backend": "pir",
-    "pir": {
-        "enabled": True,
-        "gpio_pin": 17,
-        "numbering_mode": "BCM",
-        "active_high": True,
-        "warmup_seconds": 60,
-        "debounce_ms": 100,
-        "cooldown_seconds": 2,
-        "inactivity_timeout_seconds": 10,
-        "recognition_timeout_seconds": 30,
-        "camera_keep_warm": False,
-    },
-}
+DEFAULT_CONFIG_PATH = Path("config.json")
 
 
 def _as_bool(value) -> bool:
@@ -105,6 +90,45 @@ class PirConfig:
             "inactivity_timeout_seconds": self.inactivity_timeout_seconds,
             "recognition_timeout_seconds": self.recognition_timeout_seconds,
             "camera_keep_warm": self.camera_keep_warm,
+        }
+
+
+@dataclass
+class CameraConfig:
+    """``camera`` block of the project config: libcamera-vid and HTTP defaults."""
+
+    width: int = 640
+    height: int = 480
+    fps: int = 30
+    jpeg_quality: int = 72
+    http_port: int = 8095
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "CameraConfig":
+        known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
+        clean = {k: v for k, v in (data or {}).items() if k in known}
+        return cls(**clean)  # type: ignore[arg-type]
+
+    @classmethod
+    def load(cls, path: Optional[str | Path] = None) -> "CameraConfig":
+        """Read ``camera`` from the JSON config; defaults if the file/block is missing."""
+        target = Path(path) if path else DEFAULT_CONFIG_PATH
+        if not target.exists():
+            return cls()
+        try:
+            with open(target, "r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, ValueError):
+            return cls()
+        return cls.from_dict(raw.get("camera") or {})
+
+    def to_dict(self) -> dict:
+        return {
+            "width": self.width,
+            "height": self.height,
+            "fps": self.fps,
+            "jpeg_quality": self.jpeg_quality,
+            "http_port": self.http_port,
         }
 
 

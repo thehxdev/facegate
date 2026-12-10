@@ -11,6 +11,9 @@ URL_SCRFD_34G = "https://huggingface.co/immich-app/scrfd_34g_gnkps/resolve/main/
 URL_ANTELOPEV2 = "https://github.com/deepinsight/insightface/releases/download/model-zoo/antelopev2.zip"
 URL_BUFFALO_L = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip"
 
+OPENCV_YUNET_FILENAME = "face_detection_yunet_2023mar.onnx"
+OPENCV_SFACE_FILENAME = "face_recognition_sface_2021dec.onnx"
+
 OPENCV_YUNET_URL = (
     "https://github.com/opencv/opencv_zoo/raw/main/models/"
     "face_detection_yunet/face_detection_yunet_2023mar.onnx"
@@ -32,6 +35,26 @@ def get_models_root() -> Path:
 def get_default_models_dir() -> Path:
     """Return the InsightFace models directory (root/models)."""
     return get_models_root() / "models"
+
+
+def get_opencv_models_dir(root_dir: Optional[Path] = None) -> Path:
+    """Return the directory holding the optional YuNet/SFace fallback models.
+
+    An explicit ``root_dir`` keeps the models inside that root (used by tests
+    and callers installing into a custom location). Otherwise
+    ``FACE_GATE_OPENCV_MODELS`` wins, a legacy ``./models`` directory with
+    either model is still honored, and the default is next to the InsightFace
+    cache instead of the current working directory.
+    """
+    if root_dir is not None:
+        return Path(root_dir) / "opencv"
+    env_dir = os.environ.get("FACE_GATE_OPENCV_MODELS")
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    legacy = Path("models")
+    if (legacy / OPENCV_YUNET_FILENAME).exists() or (legacy / OPENCV_SFACE_FILENAME).exists():
+        return legacy.resolve()
+    return get_models_root() / "opencv"
 
 
 def download_file_with_progress(url: str, dest_path: Path, label: str = "") -> None:
@@ -64,10 +87,30 @@ def download_file_with_progress(url: str, dest_path: Path, label: str = "") -> N
             temp_path.unlink(missing_ok=True)
 
 
+def ensure_opencv_models(
+    root_dir: Optional[Path] = None, force: bool = False
+) -> tuple[Path, Path]:
+    """Download the optional YuNet/SFace fallback models if missing.
+
+    Returns ``(detector_path, recognizer_path)``. This is the one downloader
+    used by both ``FaceEngine(backend="opencv")`` and ``facegate models
+    install opencv``.
+    """
+    opencv_dir = get_opencv_models_dir(root_dir)
+    opencv_dir.mkdir(parents=True, exist_ok=True)
+    det_path = opencv_dir / OPENCV_YUNET_FILENAME
+    rec_path = opencv_dir / OPENCV_SFACE_FILENAME
+    if force or not det_path.exists():
+        download_file_with_progress(OPENCV_YUNET_URL, det_path, label="YuNet Detector")
+    if force or not rec_path.exists():
+        download_file_with_progress(OPENCV_SFACE_URL, rec_path, label="SFace Recognizer")
+    return det_path, rec_path
+
+
 def get_model_catalog(root_dir: Optional[Path] = None) -> list[dict[str, Any]]:
     """Return catalog of known model packs and their local installation status."""
     base_dir = root_dir if root_dir is not None else get_default_models_dir()
-    opencv_dir = Path("models")
+    opencv_dir = get_opencv_models_dir(root_dir)
 
     known_packs: list[dict[str, Any]] = [
         {
@@ -114,8 +157,8 @@ def get_model_catalog(root_dir: Optional[Path] = None) -> list[dict[str, Any]]:
             "detector": "YuNet (2.5 GFLOPs)",
             "recognizer": "SFace (128-d)",
             "path": opencv_dir,
-            "installed": (opencv_dir / "face_detection_yunet_2023mar.onnx").exists()
-            and (opencv_dir / "face_recognition_sface_2021dec.onnx").exists(),
+            "installed": (opencv_dir / OPENCV_YUNET_FILENAME).exists()
+            and (opencv_dir / OPENCV_SFACE_FILENAME).exists(),
         },
     ]
 
@@ -189,15 +232,8 @@ def install_model(name: str, root_dir: Optional[Path] = None, force: bool = Fals
     base_dir.mkdir(parents=True, exist_ok=True)
 
     if norm_name == "opencv":
-        opencv_dir = Path("models")
-        opencv_dir.mkdir(parents=True, exist_ok=True)
-        det_path = opencv_dir / "face_detection_yunet_2023mar.onnx"
-        rec_path = opencv_dir / "face_recognition_sface_2021dec.onnx"
-        if force or not det_path.exists():
-            download_file_with_progress(OPENCV_YUNET_URL, det_path, label="YuNet Detector")
-        if force or not rec_path.exists():
-            download_file_with_progress(OPENCV_SFACE_URL, rec_path, label="SFace Recognizer")
-        return opencv_dir
+        det_path, _ = ensure_opencv_models(root_dir, force=force)
+        return det_path.parent
 
     if norm_name == "buffalo_l":
         return _ensure_zip_pack(URL_BUFFALO_L, "buffalo_l", base_dir)
@@ -271,10 +307,10 @@ def delete_model(name: str, root_dir: Optional[Path] = None) -> bool:
     base_dir = (root_dir if root_dir is not None else get_default_models_dir()).resolve()
 
     if norm_name == "opencv":
-        opencv_dir = Path("models")
+        opencv_dir = get_opencv_models_dir(root_dir)
         files = [
-            opencv_dir / "face_detection_yunet_2023mar.onnx",
-            opencv_dir / "face_recognition_sface_2021dec.onnx",
+            opencv_dir / OPENCV_YUNET_FILENAME,
+            opencv_dir / OPENCV_SFACE_FILENAME,
         ]
         deleted_any = False
         for f in files:

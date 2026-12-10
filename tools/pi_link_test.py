@@ -32,7 +32,7 @@ def run(cmd: list[str]) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8080/stream.mjpg")
+    ap.add_argument("--url", default="http://127.0.0.1:8095/stream.mjpg")
     ap.add_argument("--frames-before", type=int, default=10)
     ap.add_argument("--frames-after", type=int, default=10)
     ap.add_argument("--reconnect-attempts", type=int, default=30)
@@ -96,10 +96,10 @@ def main() -> int:
         stage("format_check", ok=True)
 
         stage("dropping_connection", ok=True)
-        run(["bash", str(REPO_DIR / "scripts" / "pi-camera.sh"), "stop"])
+        run(["bash", str(REPO_DIR / "systemd" / "pi-camera.sh"), "stop"])
         time.sleep(args.restart_wait)
         stage("restarting_sender", ok=True)
-        run(["bash", str(REPO_DIR / "scripts" / "pi-camera.sh"), "start"])
+        run(["bash", str(REPO_DIR / "systemd" / "pi-camera.sh"), "start"])
 
         # The generator is already mid-flight; it will hit a read failure and
         # reconnect. Collect frames until we see the post-restart ones.

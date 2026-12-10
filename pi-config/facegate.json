@@ -1,6 +1,5 @@
 {
   "motion_detection": {
-    "backend": "pir",
     "pir": {
       "enabled": true,
       "gpio_pin": 17,

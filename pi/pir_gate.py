@@ -6,6 +6,10 @@ somebody is in front of the gate, so the camera pipeline is started on demand
 and stopped again once the area has been quiet for the configured timeout.
 While idle nothing runs: no libcamera-vid, no frame processing, no polling.
 
+``--always-on`` keeps the camera running and bypasses the PIR entirely. It is
+the rollback path when the sensor is unavailable; the HTTP/MJPEG contract is
+identical, so the laptop does not care which mode the Pi is in.
+
 HTTP (loopback only, reached through the laptop's ssh tunnel):
   GET /stream.mjpg   MJPEG; while idle it replays a placeholder at 1 fps so the
                      dashboard keeps its connection and shows "armed".
@@ -18,7 +22,6 @@ Everything is stdlib + RPi.GPIO, so it runs on the Pi's system python3.
 
 import argparse
 import json
-import os
 import queue
 import signal
 import subprocess
@@ -30,8 +33,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+# Deployed layout: pir.py sits next to this file. Repo layout: it lives in the
+# package under src/. Support both so the gate can be run from a checkout.
+if not (HERE / "pir.py").exists():
+    sys.path.insert(0, str(HERE.parent / "src" / "facegate"))
 
-from pir import IDLE, MotionSession, PirConfig  # noqa: E402
+from pir import ACTIVE, CameraConfig, MotionSession, PirConfig  # noqa: E402
 
 try:
     import RPi.GPIO as GPIO
@@ -85,24 +92,30 @@ class Camera:
         buf = b""
         stream = self.proc.stdout if self.proc is not None else None
         if stream is None:
+            self.running = False
             return
-        while not self._stop.is_set():
-            chunk = stream.read(65536)
-            if not chunk:
-                break
-            buf += chunk
-            while True:
-                s = buf.find(SOI)
-                if s < 0:
-                    buf = buf[-1:]
+        try:
+            while not self._stop.is_set():
+                chunk = stream.read(65536)
+                if not chunk:
                     break
-                e = buf.find(EOI, s + 2)
-                if e < 0:
-                    buf = buf[s:]
-                    break
-                on_frame(buf[s:e + 2])
-                buf = buf[e + 2:]
-        log("camera output ended")
+                buf += chunk
+                while True:
+                    s = buf.find(SOI)
+                    if s < 0:
+                        buf = buf[-1:]
+                        break
+                    e = buf.find(EOI, s + 2)
+                    if e < 0:
+                        buf = buf[s:]
+                        break
+                    on_frame(buf[s:e + 2])
+                    buf = buf[e + 2:]
+        finally:
+            # Let the supervisor (always-on loop / next motion session) see
+            # that the producer is gone instead of believing it still runs.
+            self.running = False
+            log("camera output ended")
 
     def stop(self) -> None:
         if not self.running and self.proc is None:
@@ -161,9 +174,13 @@ class Handler(BaseHTTPRequestHandler):
                 "camera_frames": srv.hub.frames,
                 "fps_target": srv.fps,
                 "uptime_s": round(time.monotonic() - srv.started_at, 1),
+                "always_on": srv.always_on,
                 "host": "raspberrypi",
             }
         )
+        if srv.always_on:
+            snap["state"] = ACTIVE
+            snap["warmup_remaining"] = 0.0
         return snap
 
     def do_GET(self):
@@ -216,29 +233,16 @@ class GateServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-
-DEFAULT_CAMERA = {
-    "width": 640,
-    "height": 480,
-    "fps": 30,
-    "jpeg_quality": 72,
-    "http_port": 8095,
-}
-
-
-def load_camera_config(path: str) -> dict:
-    """Camera defaults from ``config.json`` (CLI flags still win)."""
-    try:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return dict(DEFAULT_CAMERA)
-    cam = dict(DEFAULT_CAMERA)
-    block = raw.get("camera") or {}
-    cam.update({k: v for k, v in block.items() if k in cam})
-    return cam
+    session: MotionSession
+    camera: Camera
+    hub: Hub
+    fps: int
+    started_at: float
+    stop_event: threading.Event
+    always_on: bool
 
 
-def build_placeholder(path: Path, width: int, height: int) -> bytes:
+def build_placeholder(path: Path) -> bytes:
     if path.exists():
         return path.read_bytes()
     # Fallback: a 1x1 black JPEG so the stream stays syntactically valid even
@@ -266,6 +270,11 @@ def main() -> int:
     ap.add_argument("--quality", type=int, default=None)
     ap.add_argument("--placeholder", default=str(HERE / "idle.jpg"))
     ap.add_argument(
+        "--always-on",
+        action="store_true",
+        help="bypass the PIR and keep the camera running (fallback mode)",
+    )
+    ap.add_argument(
         "--simulate",
         action="store_true",
         help="drive the session with synthetic edges (no GPIO, for demos/tests)",
@@ -275,19 +284,24 @@ def main() -> int:
     args = ap.parse_args()
 
     cfg = PirConfig.load(args.config)
-    camera_cfg = load_camera_config(args.config)
+    camera_cfg = CameraConfig.load(args.config)
     # CLI wins; the config file is the default for everything not passed.
-    args.port = args.port if args.port is not None else camera_cfg["http_port"]
-    args.width = args.width if args.width is not None else camera_cfg["width"]
-    args.height = args.height if args.height is not None else camera_cfg["height"]
-    args.fps = args.fps if args.fps is not None else camera_cfg["fps"]
-    args.quality = args.quality if args.quality is not None else camera_cfg["jpeg_quality"]
-    if not cfg.enabled:
-        log("PIR disabled in config; refusing to run (no fallback that would bypass motion gating)")
+    args.port = args.port if args.port is not None else camera_cfg.http_port
+    args.width = args.width if args.width is not None else camera_cfg.width
+    args.height = args.height if args.height is not None else camera_cfg.height
+    args.fps = args.fps if args.fps is not None else camera_cfg.fps
+    args.quality = args.quality if args.quality is not None else camera_cfg.jpeg_quality
+    if args.always_on and args.simulate:
+        log("--always-on replaces --simulate; ignoring the simulation")
+        args.simulate = False
+    if not cfg.enabled and not args.always_on:
+        log("PIR disabled in config; refusing to run (pass --always-on to bypass it)")
         return 3
 
     log(f"config: {cfg.to_dict()}")
-    hub = Hub(build_placeholder(Path(args.placeholder), args.width, args.height))
+    if args.always_on:
+        log("ALWAYS-ON mode: PIR bypassed, camera stays up")
+    hub = Hub(build_placeholder(Path(args.placeholder)))
     camera = Camera(args.width, args.height, args.fps, args.quality)
     session = MotionSession(cfg)
     stop_event = threading.Event()
@@ -300,6 +314,7 @@ def main() -> int:
     srv.fps = args.fps
     srv.started_at = time.monotonic()
     srv.stop_event = stop_event
+    srv.always_on = args.always_on
 
     def shutdown(signum, frame):
         log(f"signal {signum}: shutting down")
@@ -308,51 +323,52 @@ def main() -> int:
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
 
-    if args.simulate:
-        log("SIMULATE mode: no GPIO")
-        def fake_edges():
-            while not stop_event.is_set():
-                time.sleep(args.sim_quiet)
-                session.update_level(True)
-                events.put(("rising", time.monotonic()))
-                time.sleep(args.sim_motion)
-                session.update_level(False)
-                events.put(("falling", time.monotonic()))
-        threading.Thread(target=fake_edges, daemon=True, name="sim").start()
-    else:
-        if GPIO is None:
-            log("ERROR: RPi.GPIO is not available; cannot read the PIR")
-            return 2
-        try:
-            GPIO.setwarnings(False)
-            GPIO.setmode(GPIO.BCM)
-            GPIO.setup(cfg.gpio_pin, GPIO.IN, pull_up_down=GPIO.PUD_OFF)
-            mode = GPIO.gpio_function(cfg.gpio_pin)
-            if mode == GPIO.OUT:
-                log(f"ERROR: GPIO{cfg.gpio_pin} is configured as OUTPUT; aborting")
+    if not args.always_on:
+        if args.simulate:
+            log("SIMULATE mode: no GPIO")
+            def fake_edges():
+                while not stop_event.is_set():
+                    time.sleep(args.sim_quiet)
+                    session.update_level(True)
+                    events.put(("rising", time.monotonic()))
+                    time.sleep(args.sim_motion)
+                    session.update_level(False)
+                    events.put(("falling", time.monotonic()))
+            threading.Thread(target=fake_edges, daemon=True, name="sim").start()
+        else:
+            if GPIO is None:
+                log("ERROR: RPi.GPIO is not available; cannot read the PIR")
                 return 2
-            session.update_level(bool(GPIO.input(cfg.gpio_pin)))
+            try:
+                GPIO.setwarnings(False)
+                GPIO.setmode(GPIO.BCM)
+                GPIO.setup(cfg.gpio_pin, GPIO.IN, pull_up_down=GPIO.PUD_OFF)
+                mode = GPIO.gpio_function(cfg.gpio_pin)
+                if mode == GPIO.OUT:
+                    log(f"ERROR: GPIO{cfg.gpio_pin} is configured as OUTPUT; aborting")
+                    return 2
+                session.update_level(bool(GPIO.input(cfg.gpio_pin)))
 
-            def on_edge(channel):
-                level = bool(GPIO.input(channel))
-                # The callback is the only place the pin is read: no polling.
-                session.update_level(level)
-                events.put(("rising" if level else "falling", time.monotonic()))
+                def on_edge(channel):
+                    level = bool(GPIO.input(channel))
+                    # The callback is the only place the pin is read: no polling.
+                    session.update_level(level)
+                    events.put(("rising" if level else "falling", time.monotonic()))
 
-            GPIO.add_event_detect(
-                cfg.gpio_pin, GPIO.BOTH, callback=on_edge, bouncetime=cfg.debounce_ms
-            )
-            log(
-                f"PIR ready on BCM{cfg.gpio_pin} (level="
-                f"{'HIGH' if session.level else 'LOW'}), warm-up "
-                f"{cfg.warmup_seconds:.0f}s"
-            )
-        except RuntimeError as exc:
-            log(f"ERROR: GPIO init failed (in use?): {exc}")
-            return 2
-        except Exception as exc:  # noqa: BLE001
-            log(f"ERROR: GPIO init failed: {exc}")
-            return 2
+                GPIO.add_event_detect(
+                    cfg.gpio_pin, GPIO.BOTH, callback=on_edge, bouncetime=cfg.debounce_ms
+                )
+                log(
+                    f"PIR ready on BCM{cfg.gpio_pin} (level="
+                    f"{'HIGH' if session.level else 'LOW'}), warm-up "
+                    f"{cfg.warmup_seconds:.0f}s"
+                )
+            except RuntimeError as exc:
+                log(f"ERROR: GPIO init failed (in use?): {exc}")
+                return 2
+            except Exception as exc:  # noqa: BLE001
+                log(f"ERROR: GPIO init failed: {exc}")
+                return 2
 
     threading.Thread(
         target=srv.serve_forever, kwargs={"poll_interval": 0.5},
@@ -369,8 +385,21 @@ def main() -> int:
     def stop_camera():
         camera.stop()
 
+    if args.always_on:
+        start_camera()
+
     try:
         while not stop_event.is_set():
+            if args.always_on:
+                if not camera.running:
+                    stop_event.wait(5.0)
+                    if stop_event.is_set():
+                        break
+                    log("camera is down; restarting (always-on)")
+                    start_camera()
+                stop_event.wait(0.5)
+                continue
+
             try:
                 kind, ts = events.get(timeout=0.5)
             except queue.Empty:
@@ -394,7 +423,7 @@ def main() -> int:
     finally:
         log("shutting down: stopping camera and releasing GPIO")
         camera.stop()
-        if GPIO is not None and not args.simulate:
+        if GPIO is not None and not args.simulate and not args.always_on:
             try:
                 GPIO.remove_event_detect(cfg.gpio_pin)
             except Exception:  # noqa: BLE001

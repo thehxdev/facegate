@@ -16,7 +16,11 @@ wheels/
 
 # Caches & test artifacts
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
 .coverage
+.coverage.*
 htmlcov/
 *.log
 *.tmp

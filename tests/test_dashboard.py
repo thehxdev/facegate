@@ -1,26 +1,18 @@
 """Dashboard-side tests for the idle -> tracking -> detection cycle."""
 
-import importlib.util
 import json
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 
+from facegate import dashboard
 from facegate.database import FaceDatabase
-
-REPO_DIR = Path(__file__).resolve().parent.parent
-LIVE_VIEW_PATH = REPO_DIR / "server" / "dashboard" / "live_view.py"
 
 
 @pytest.fixture(scope="module")
 def live_view():
-    spec = importlib.util.spec_from_file_location("facegate_live_view", LIVE_VIEW_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return dashboard
 
 
 class StepClock:

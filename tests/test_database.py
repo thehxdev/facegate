@@ -108,3 +108,30 @@ def test_2d_embedding_flattening(temp_db):
     assert record.embedding.shape == (128,)
     retrieved = temp_db.get_identity(record.id)
     assert retrieved.embedding.shape == (128,)
+
+
+def test_save_identity_from_samples_averages_and_normalizes(temp_db):
+    samples = [
+        np.array([1.0, 0.0, 0.0], dtype=np.float32),
+        np.array([1.0, 0.2, 0.0], dtype=np.float32),
+        np.array([1.0, -0.2, 0.0], dtype=np.float32),
+    ]
+
+    record = temp_db.save_identity_from_samples("Averaged", samples)
+
+    assert record.meta["samples_collected"] == 3
+    expected = np.mean(samples, axis=0)
+    expected /= np.linalg.norm(expected)
+    assert np.allclose(record.embedding, expected, atol=1e-6)
+    assert np.linalg.norm(record.embedding) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_save_identity_from_samples_rejects_empty_and_mixed_dims(temp_db):
+    with pytest.raises(ValueError, match="At least one"):
+        temp_db.save_identity_from_samples("Nobody", [])
+
+    with pytest.raises(ValueError, match="mixed dimensions"):
+        temp_db.save_identity_from_samples(
+            "Mixed",
+            [np.ones(128, dtype=np.float32), np.ones(512, dtype=np.float32)],
+        )

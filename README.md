@@ -1,178 +1,357 @@
 # FaceGate
 
-A high-accuracy, multi-region facial recognition system in Python powered by scaled deep convolutional networks (InsightFace `buffalo_l` ResNet-50 ArcFace + SCRFD 10G) with SQLite persistence and dual CPU/GPU hardware acceleration.
+A PIR-triggered face-recognition gate. A Raspberry Pi Zero 2 W keeps its camera
+off until an HC-SR501 motion sensor fires, then streams MJPEG over an SSH
+tunnel. The laptop does the recognition (InsightFace SCRFD + ArcFace), stores
+identities in SQLite and serves a live local dashboard.
 
-## Project layout
+Nothing listens on the LAN and no frames are stored: the Pi binds its stream to
+`127.0.0.1`, the laptop reaches it through `ssh -L`, and the dashboard binds
+`127.0.0.1:8000`.
 
-| Directory | What lives there |
+## How the pieces fit
+
+```
+Pi Zero 2 W                                      Laptop
+───────────                                      ──────
+HC-SR501 ──GPIO17──► pi/pir_gate.py              facegate dashboard :8000
+                         │ spawns                  │ reader thread
+                         ▼                         ▼
+                    libcamera-vid ──MJPEG──► ssh -L 8095 ──► VideoCaptureStream
+                         │ 127.0.0.1:8095                        │
+                         └── /state.json                         ▼
+                                                          FacePipeline
+                                                   (presence → 3 s warm-up →
+                                                    detect → embed → match)
+                                                               │
+                                                       FaceEngine + SQLite
+```
+
+Both frontends use the same `FacePipeline`: the CLI (`facegate recognize`) adds
+a preview window and console output; the dashboard adds HTTP, threading and the
+HUD. There is no second copy of the recognition loop.
+
+## Repository map
+
+| Path | What lives there |
 |---|---|
-| [`server/`](server/) | laptop/server side: the `facegate` package (capture, engine, tracking, PIR state machine, CLI) and the dashboard |
-| [`pi/`](pi/) | everything that runs on the Raspberry Pi: PIR gate daemon, hardware diagnostic, legacy MJPEG sender |
-| [`pi-config/`](pi-config/) | configuration you apply on the Pi (`facegate.json`) + how to deploy and roll back |
-| [`systemd/`](systemd/) | systemd units for both machines and the control scripts (`start_stack.sh`, `pi-camera.sh`, `tunnel_loop.sh`) |
-| [`tools/`](tools/) | developer probes and setup helpers (not needed at runtime) |
-| `tests/` | pytest suite (101 tests) |
-| `models/` | ONNX weights (git-ignored) |
+| `src/facegate/` | the installable package; all laptop-side logic |
+| `src/facegate/cli.py` | `facegate` entry point: register, recognize, dashboard, list, delete, models |
+| `src/facegate/dashboard.py` | HTTP server + reader/inference/display threads |
+| `src/facegate/dashboard.html` | single-page HUD (shipped as package data) |
+| `src/facegate/pipeline.py` | one frame → presence → warm-up gate → detect → embed → match |
+| `src/facegate/service.py` | CLI enrollment and previewable recognition |
+| `src/facegate/engine.py` | InsightFace/OpenCV backends, multi-crop embeddings, matching |
+| `src/facegate/capture.py` | camera/file/URL capture with reconnect |
+| `src/facegate/tracking.py` | `DetectionGate` (3 s warm-up) + `PresenceTracker` |
+| `src/facegate/database.py` | SQLite identity store |
+| `src/facegate/model_manager.py` | model catalog, download, install, delete |
+| `src/facegate/cuda_utils.py` | CUDA library preload and execution-provider selection |
+| `src/facegate/overlays.py` | drawing shared by the CLI preview and dashboard stream |
+| `src/facegate/pir.py` | PIR/camera config + `MotionSession` (also copied to the Pi) |
+| `pi/` | Pi-only daemons: PIR gate and hardware diagnostic |
+| `pi-config/facegate.json` | the config deployed to `/home/pi/facegate/config.json` |
+| `systemd/` | units, tunnel loop, deploy/start scripts |
+| `tools/` | developer probes (not needed at runtime) |
+| `tests/` | pytest suite |
 
-Each directory has its own README with the details.
+## Quick start (laptop)
 
-## Architecture & Features
-
-The system is organized into modular layers designed for high throughput, minimal heap overhead in hot loops, and strict false-positive suppression:
-
-### 1. Dual Hardware Execution: GPU (CUDA/cuDNN) & CPU
-- **GPU Acceleration**: Utilizes ONNX Runtime with `CUDAExecutionProvider` dynamically linked to preloaded NVIDIA cuDNN (`libcudnn.so`) and cuBLAS (`libcublas.so`).
-  - **Inference Latency**: **~8.6 ms** per 5-crop batched forward pass on NVIDIA GeForce RTX 4070 Laptop GPU (>115 FPS).
-- **CPU Execution**: Native `CPUExecutionProvider` fallback (~65 ms per pass).
-- **Device Selection**: Switch between hardware via `--device {auto,cpu,gpu}` (default: `auto`).
-
-### 2. High-Capacity Scaled Model Architecture
-- **Detector**: `SCRFD 10GF` deep ResNet feature pyramid detector capable of detecting faces across large pose variations and scales with high localization accuracy.
-- **Recognizer**: `ResNet-50 ArcFace` (`w600k_r50.onnx`, 174 MB) generating 512-dimensional hypersphere embeddings trained on massive face datasets (WebFace600K/Glint360k).
-- **Fallback**: OpenCV `YuNet` + `SFace` (128-d) remains available via `--backend opencv`.
-
-### 3. Multi-Crop & Multi-Region Scanning
-To eliminate false positives caused by expression changes, partial occlusions, hairstyles, or asymmetric lighting, feature extraction executes multi-region scanning:
-1. **Canonical Aligned Face (112x112)**: Standard landmark-normalized geometry.
-2. **Horizontal Mirror Flip (112x112)**: Mitigates side-pose and directional illumination bias.
-3. **Periocular / Upper Face (112x112)**: Focuses on eyes, brows, and nasal bridge—the most invariant biometric identifiers.
-4. **Core / Central Face (112x112)**: Tight crop isolating internal facial geometry and removing peripheral hair/ear/background noise.
-5. **Lower Facial Region (112x112)**: Secondary structure isolating mouth, philtrum, and jawline.
-
-All 5 regions are processed in a single batched ONNX forward evaluation and fused into an L2-normalized 512-dimensional composite embedding:
-$$\mathbf{e}_{\text{fused}} = \frac{\sum w_i \mathbf{\hat{e}}_i}{\|\sum w_i \mathbf{\hat{e}}_i\|}$$
-
-### 4. False Positive Suppression
-- SFace 128-d models with loose 0.363 thresholds often generate false matches in multi-identity databases.
-- The upgraded ResNet-50 ArcFace model increases embedding capacity from 128-d to 512-d.
-- Multi-region ensemble weighting suppresses peripheral distractions.
-- Default cosine similarity threshold is calibrated to **0.45** (where inter-identity similarities are consistently < 0.25).
-
-### 5. Per-Subject Tracking Warm-up (3 s)
-- Detection never starts the instant someone appears. Each subject is first **tracked** for `--tracking-delay` seconds (default **3.0 s**), then detection switches on.
-- Tracking uses cheap signals — YuNet at 320 px for faces already in view plus frame differencing for someone who just walked in — so no identity work happens during the warm-up.
-- When the subject leaves for longer than the 1.5 s grace window the gate resets, so the **next** person goes through the same tracking phase again.
-- The dashboard mirrors the gate exactly: `/status.json` exposes `phase` (`idle` / `tracking` / `detection`), `phase_label`, `detection_active`, and `tracking_remaining_s`, and the HUD shows `AWAITING SUBJECT` → `TRACKING · 2.4s` → `FACE DETECTION ACTIVE`.
-- Logic lives in `facegate.tracking.DetectionGate` (+ `PresenceTracker`); pass `tracking_delay=0.0` to disable the warm-up (used by tests and enrollment flows).
-
-### 6. PIR Motion Gate (HC-SR501)
-- Motion is detected by hardware, not by pixels: an HC-SR501 PIR drives **BCM GPIO17** (physical pin 11) HIGH when it sees movement.
-- The Pi runs `facegate-pir.service` (`pi/pir_gate.py`): while idle the camera is **off** — no libcamera-vid, no frame processing, no polling (idle cost measured at ~0 % CPU).
-- Flow: `idle → GPIO17 rising edge → libcamera-vid starts → MJPEG to the dashboard → recognition → inactivity timeout → camera stops → idle`.
-- `GET /state.json` on the stream port exposes `state` (`warming` / `idle` / `active`), `level`, `camera_running`, session counters and the live config; `GET /stream.mjpg` keeps the multipart contract and replays a placeholder (`pi/idle.jpg`) at 1 fps while armed, so the dashboard stays connected.
-- A HIGH level counts as activity on its own (the sensor holds HIGH after motion), a stuck HIGH is capped by `recognition_timeout_seconds` and then requires a real LOW before re-arming, and repeated motion during an active session never restarts the camera (2 s cooldown on top).
-- Configuration is file-based (`pi-config/facegate.json` → `motion_detection.pir`); nothing is hardcoded. Motion only *starts* recognition — it never authorizes anyone.
-- Deploy/operate: `PI_HOST=pi@… ./systemd/pi-camera.sh start` (PIR backend, default). Rollback to the always-on stream: `MOTION_BACKEND=stream ./systemd/pi-camera.sh start`.
-
----
-
-## Requirements & Setup
-
-### Prerequisites
-- Python 3.11+
-- [`uv`](https://docs.astral.sh/uv/) package manager
-- Webcam accessible at `/dev/video*` (Linux) or index 0 (macOS/Windows)
-- (Optional for GPU) NVIDIA GPU with proprietary drivers (Compute capability >= 7.0)
-
-### Installation & Initialization
-
-Run the initialization script to sync dependencies, verify CPU/GPU models, and run automated tests:
+Requires Python 3.11+, [`uv`](https://docs.astral.sh/uv/) and a camera or a
+stream URL.
 
 ```bash
-./tools/init.sh
-```
-
-Dependencies installed via `uv`:
-- `insightface>=2.1`: ResNet-50 ArcFace and SCRFD 10G models
-- `onnxruntime-gpu>=1.26,<1.27`: ONNX inference runtime supporting CUDA and CPU (pinned to the CUDA 12.4 line the 550 driver exposes)
-- `nvidia-cudnn-cu12`, `nvidia-cublas-cu12`: Prebuilt CUDA/cuDNN shared runtime libraries
-- `opencv-python>=5.0`: Computer vision utilities and video capture
-- `numpy>=2.4`: Vectorized array and matrix arithmetic
-- `pytest>=9.2` (dev): Comprehensive test suite
-
----
-
-## CLI Usage
-
-### 1. Enrollment Mode (`register`)
-
-Captures video from the webcam, detects a single face, scans multiple regions, averages samples, and stores a 512-d record in SQLite:
-
-```bash
-# Enroll using GPU (CUDA):
-uv run facegate register --name "Hossein" --device gpu
-
-# Enroll using CPU:
-uv run facegate register --name "Hossein" --device cpu
-
-# Automatic device selection (default):
-uv run facegate register --name "Hossein"
-
-# Custom camera index or sample count
-uv run facegate register --name "Hossein" --camera 0 --samples 5
-
-# Mirror / flip video horizontally (fixes mirrored webcams):
-uv run facegate register --name "Hossein" --mirror
-# Or with explicit flip direction ('horizontal', 'vertical', 'both'):
-uv run facegate register --name "Hossein" --flip horizontal
-
-# Headless mode (no GUI preview)
-uv run facegate register --name "Hossein" --headless
-```
-
-### 2. Recognition Mode (`recognize`)
-
-Streams frames in real-time, extracts multi-crop embeddings, and performs vectorized matrix multiplication against database records:
-
-```bash
-# Real-time recognition on GPU:
+uv sync
+uv run facegate models list                 # see what is installed
+uv run facegate models install antelopev2_34g
+uv run facegate register --name "Amir" --device gpu
 uv run facegate recognize --device gpu
+```
 
-# Real-time recognition on CPU:
-uv run facegate recognize --device cpu
+The default model is `antelopev2_34g` (SCRFD-34G detector + ResNet-100 ArcFace,
+512-d). If it is missing, `FaceEngine` falls back to the best installed pack;
+it never mutates the model directory during startup.
 
-# Single-match mode (exits upon first match):
-uv run facegate recognize --device auto --once
+### Model packs
 
-# Adjust cosine similarity threshold (default: 0.45 for ArcFace):
+| Pack | Detector | Recognizer | Use |
+|---|---|---|---|
+| `antelopev2_34g` | SCRFD-34G | ResNet-100 ArcFace (512-d) | default / highest accuracy |
+| `buffalo_34g` | SCRFD-34G | ResNet-50 ArcFace (512-d) | stronger detector, lighter recognizer |
+| `antelopev2` | SCRFD-10G | ResNet-100 ArcFace (512-d) | strong recognizer |
+| `buffalo_l` | SCRFD-10G | ResNet-50 ArcFace (512-d) | balanced |
+| `opencv` | YuNet | SFace (128-d) | lightweight fallback (`--backend opencv`) |
+
+```bash
+uv run facegate models install all          # every pack
+uv run facegate models install buffalo_l
+uv run facegate models delete buffalo_l
+```
+
+Model locations: InsightFace packs live under `FACE_GATE_MODELS_ROOT`
+(default `~/.insightface`, packs in `…/models/`). The optional OpenCV models
+use `FACE_GATE_OPENCV_MODELS` or `~/.insightface/opencv`; an existing
+`./models/` directory is still honored.
+
+### CLI
+
+```bash
+# enroll with a different camera / sample count
+uv run facegate register --name "Amir" --camera 1 --samples 7
+
+# headless recognition, exit on the first match
+uv run facegate recognize --headless --once --device gpu
+
+# lower/raise the cosine threshold (default depends on the model)
 uv run facegate recognize --threshold 0.50
 
-# Run with legacy OpenCV SFace 128-d backend:
+# legacy OpenCV backend
 uv run facegate recognize --backend opencv
 
-# Mirror / flip video stream horizontally:
-uv run facegate recognize --mirror
-```
+# mirror a webcam, or choose the flip direction
+uv run facegate register --name "Amir" --mirror
+uv run facegate recognize --flip vertical
 
-> **Live Preview Controls**: During GUI preview in either `register` or `recognize`, press **`m`** or **`f`** to toggle mirror flip live, or **`q`** / **ESC** to exit.
+# disable the 3 s per-subject warm-up
+uv run facegate recognize --tracking-delay 0
 
-Output format upon match:
-```text
---------------------------------------------------
-  [MATCH FOUND]
-  Name:       Hossein
-  ID:         f83d813d-0f2d-401f-be5b-70bafadca070
-  Similarity: 0.7814 (threshold: 0.450)
-  Enrolled:   2026-11-13T13:00:09+00:00
---------------------------------------------------
-```
-
-### 3. Database Management
-
-```bash
-# List all registered identities
+# identity management
 uv run facegate list
-
-# Delete an identity by ID
 uv run facegate delete --id <UUID>
 ```
 
----
+During a preview window, press `m`/`f` to toggle mirroring and `q`/ESC to stop.
 
-## Running Tests
-
-Run the full automated test suite:
+### Dashboard
 
 ```bash
-uv run pytest -v
+uv run facegate dashboard \
+  --camera http://127.0.0.1:8095/stream.mjpg \
+  --db facegate.db --device auto --port 8000
 ```
+
+The normal deployment starts it through `systemd/start_stack.sh`, which also
+opens the tunnel and checks CUDA. Endpoints:
+
+| Path | Purpose |
+|---|---|
+| `/` | HUD page (annotated MJPEG + counters + identity list) |
+| `/status.json` | state, device, model, phase, detection counters, last match, enrollment progress |
+| `/stream.mjpg` | annotated multipart MJPEG |
+| `/identities` | JSON identity list |
+| `POST /enroll` | `{"name": "...", "samples": 5}` — enroll without dropping the stream |
+| `POST /enroll/cancel` | abort pending enrollment |
+| `PATCH /identities/<id>` | rename (`{"name": "..."}`) |
+| `DELETE /identities/<id>` | delete |
+
+The HUD mirrors the gate phases exactly: `AWAITING SUBJECT` → `TRACKING · 2.4s`
+→ `FACE DETECTION ACTIVE`.
+
+## Recognition behavior
+
+1. **Presence** — cheap YuNet at 320 px plus frame differencing. No identity
+   work happens here.
+2. **Warm-up** — each subject is tracked for `--tracking-delay` seconds
+   (default 3.0). Brief dropouts up to 1.5 s keep the phase; longer absence
+   resets the gate, so the next person gets a fresh warm-up.
+3. **Detection + identity** — SCRFD detects faces, each face is aligned, five
+   regions (full, mirrored, periocular, core, lower) are embedded in one
+   batched forward pass and fused into one L2-normalized 512-d vector.
+4. **Matching** — vectorized cosine similarity against compatible SQLite
+   records. Default thresholds: 0.48 for `antelope*` packs, 0.45 for other
+   InsightFace packs, 0.363 for OpenCV SFace.
+
+The gate is the single source of truth for `idle` / `tracking` / `detection`;
+the CLI preview and `/status.json` both read its snapshot.
+
+## Pi gate
+
+Wiring (BCM numbering): HC-SR501 `OUT → GPIO17` (physical pin 11), `VCC → 5V`
+(pin 2), `GND → pin 6`. The Pi runs `pir_gate.py` on its system Python 3.9; the
+only third-party import is `RPi.GPIO`, which ships with the image.
+
+| Situation | Behaviour |
+|---|---|
+| boot / service start | `warming` for `warmup_seconds`; edges ignored, camera off |
+| warm-up ends | `idle`; if the sensor is already HIGH, one session starts |
+| rising edge while idle | `active`, `libcamera-vid` spawned, first frame in ~0.1–0.9 s |
+| more edges while active | session continues, camera is not restarted |
+| sensor stays HIGH | counts as activity (the sensor holds HIGH for seconds) |
+| level LOW for `inactivity_timeout_seconds` | `idle`, camera terminated, port stays bound |
+| HIGH beyond `recognition_timeout_seconds` | treated as a stuck sensor; a real LOW is required before re-arming |
+| motion within `cooldown_seconds` of a stop | session arms, camera start is delayed |
+
+Motion only *starts* capture. It never authenticates or authorizes anyone.
+
+### Configuration (`pi-config/facegate.json`)
+
+```json
+{
+  "motion_detection": {
+    "pir": {
+      "enabled": true,
+      "gpio_pin": 17,
+      "numbering_mode": "BCM",
+      "active_high": true,
+      "warmup_seconds": 60,
+      "debounce_ms": 100,
+      "cooldown_seconds": 2,
+      "inactivity_timeout_seconds": 10,
+      "recognition_timeout_seconds": 120,
+      "camera_keep_warm": false
+    }
+  },
+  "camera": { "width": 640, "height": 480, "fps": 30, "jpeg_quality": 72, "http_port": 8095 }
+}
+```
+
+| Key | Meaning |
+|---|---|
+| `enabled` | master switch; `false` refuses to start (use `--always-on` to bypass the PIR) |
+| `gpio_pin`, `numbering_mode`, `active_high` | wiring contract: BCM 17, motion = HIGH |
+| `warmup_seconds` | ignore edges after boot; the HC-SR501 drifts for ~60 s |
+| `debounce_ms` | edge debounce for chatter / RF noise |
+| `cooldown_seconds` | minimum gap between a stop and the next camera start |
+| `inactivity_timeout_seconds` | LOW for this long closes the session |
+| `recognition_timeout_seconds` | max continuous HIGH before "stuck sensor" (must stay above the sensor's Tx hold, measured 89 s here) |
+| `camera_keep_warm` | keep `libcamera-vid` running while idle (0 % idle CPU when false) |
+
+The `camera` block supplies defaults for the daemon CLI flags; explicit flags
+win. The unit passes `--port 8095` explicitly.
+
+### Endpoints (Pi, loopback only)
+
+```bash
+curl -s http://127.0.0.1:8095/state.json     # state, level, camera, counters, config
+curl -s http://127.0.0.1:8095/stream.mjpg    # MJPEG; placeholder at 1 fps while armed
+curl -s http://127.0.0.1:8095/healthz        # "ok"
+```
+
+`state.json` reports `state` (`warming` / `idle` / `active`), `always_on`,
+`level`, `camera_running`, `camera_frames`, sessions, motion events, forced
+timeouts, camera starts, warm-up remaining, active time and the live config.
+While idle the stream replays a placeholder (optional `idle.jpg` next to the
+daemon, otherwise a generated black frame), so the dashboard stays connected.
+
+### Deploy / operate
+
+From the laptop:
+
+```bash
+./systemd/pi-camera.sh start      # deploy files + unit, open tunnel, PIR mode
+./systemd/pi-camera.sh status
+./systemd/pi-camera.sh stop
+./systemd/pi-camera.sh deploy     # push files + unit only
+```
+
+`PI_HOST` overrides `pi@raspberrypi.local`; `FACE_GATE_WORK_DIR` overrides the
+working directory used for `run/` and `logs/`.
+
+On the Pi:
+
+```bash
+sudo systemctl status facegate-pir
+sudo journalctl -u facegate-pir -f
+python3 /home/pi/facegate/pir_diag.py --warmup 60 --duration 120
+```
+
+`pir_diag.py` configures the pin as input, refuses an output pin, waits for
+stabilization, logs every edge, and prints edge counts, longest HIGH and CPU
+cost. Measured on this unit: `HIGH ≈ 89 s, LOW ≈ 2–3 s`, i.e. the Tx
+potentiometer is near maximum. For a gate, turn Tx to ~1/4 (2–3 s), Rx to mid,
+and fit the `H` jumper so the output stays high while somebody stands in front.
+
+### Always-on fallback
+
+If the PIR is unavailable, run the same daemon without GPIO:
+
+```bash
+MOTION_BACKEND=stream ./systemd/pi-camera.sh start
+```
+
+This disables the systemd unit, starts `pir_gate.py --always-on` on the Pi, and
+keeps `libcamera-vid` up. The MJPEG and `/state.json` contracts are identical;
+`state.json` reports `always_on: true`, and the process logs to
+`/tmp/facegate-gate.log`. Switch back with `./systemd/pi-camera.sh start`
+(default `pir`).
+
+### Transport notes
+
+- MJPEG 640×480 @ 30 fps, JPEG q72 ⇒ ~4–6 Mbit/s active, ~150 kbit/s armed.
+- Port **8095**: port 8080 cannot be bound on this Pi (`EADDRINUSE` with no
+  visible socket).
+- The gate keeps the listener open permanently; idle traffic is one placeholder
+  frame per second.
+- Wi-Fi power save is disabled on both ends (it caused multi-second stalls).
+- Measured: 52–53 fps at 640×480@50 q80 cost ~1.3 cores; 30 fps q72 keeps
+  thermal headroom (`throttled=0x0`, 44–62 °C) and the 2.4 GHz hotspot stable.
+
+## systemd (laptop)
+
+```bash
+cp systemd/facegate-stack.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now facegate-stack
+systemctl --user status facegate-stack
+journalctl --user -u facegate-stack -f
+```
+
+`facegate-stack.service` expects the repo at `~/facegate/repo`; `start_stack.sh`
+uses `~/facegate` for `state/`, `models/insightface/`, `run/` and `logs/`.
+It checks CUDA, repairs the Pi link if needed, then execs:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m facegate dashboard --camera … --db …
+```
+
+The Pi unit uses `Restart=always` with a 5-tries-in-120 s start limit: a
+transient crash is retried, a permanent GPIO failure stops instead of looping.
+
+Logs: `logs/stack.log` (unit stdout/stderr), `logs/pi-tunnel.log`; on the Pi,
+journald for the gate and `/tmp/facegate-gate.log` in always-on mode.
+
+## GPU notes
+
+`--device auto` uses CUDA when `CUDAExecutionProvider` is available and
+otherwise CPU; `--device gpu` fails loudly instead of silently falling back.
+The 550 driver exposes CUDA 12.4, so `pyproject.toml` pins the `nvidia-*-cu12`
+wheels to 12.4 and `onnxruntime-gpu<1.27`. Newer wheels fail with
+`CUDA failure 999` at `cudaSetDevice`. `cuda_utils.preload_cuda_libraries()`
+loads cuBLAS/cuDNN/cuRAND/cuFFT/NVRTC from the installed wheels, so no
+system-wide CUDA install is needed.
+
+## Development
+
+```bash
+uv run pytest -v          # 110 tests
+./tools/init.sh           # sync, warm up CPU/GPU engine, run tests
+```
+
+| Tool | Purpose |
+|---|---|
+| `tools/init.sh` | sync, engine smoke test, full test suite |
+| `tools/face_probe.py` | one-shot detection probe against a camera/image/stream |
+| `tools/live_match_probe.py` | print similarities from a live source, no browser |
+| `tools/pi_link_test.py` | measure the tunnel and exercise reconnect (link must be up) |
+
+The code is plain modules with no framework: `pipeline.py` is the integration
+point for a new frontend, `engine.py` for a new model backend, `database.py` for
+a different store.
+
+## Troubleshooting
+
+- **`No module named facegate`** — run through `uv run` (the project is
+  installed) or set `PYTHONPATH=src` when calling `.venv/bin/python` directly.
+- **`models list` says not installed** — `uv run facegate models install <pack>`.
+  `FaceEngine` falls back to the best installed pack but will not download one.
+- **Dashboard shows `camera error`** — check `./systemd/pi-camera.sh status`;
+  the tunnel log is `logs/pi-tunnel.log`, the Pi gate is journald.
+- **Gate ignores motion for a minute after restart** — that is
+  `warmup_seconds`; the HC-SR501 needs it.
+- **`CUDA failure 999`** — a CUDA 12.5+ wheel slipped in; `uv sync` back to the
+  pinned 12.4 line.
+- **Port 8095 already bound on the Pi** — `./systemd/pi-camera.sh stop` stops
+  both the unit and the always-on process before starting again.
+
+Privacy: embeddings and names stay in the local SQLite file; frames live in
+memory on both machines and are never written to disk.

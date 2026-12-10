@@ -1,18 +1,20 @@
-#!/usr/bin/env python3
-"""Local web dashboard: live Pi camera with face detection/recognition overlays.
+"""Local web dashboard: live Pi camera with detection/recognition overlays.
 
-Serves on 127.0.0.1 only:
-  /            HTML dashboard
-  /stream.mjpg annotated MJPEG stream
-  /status.json live counters
+Runs on the laptop. Serves loopback only:
 
-Frames stay in memory; nothing is written to disk.
+  /                HTML dashboard
+  /stream.mjpg     annotated MJPEG stream
+  /status.json     live counters and pipeline phase
+  /identities      JSON identity list (PATCH/DELETE for rename/delete)
+  /enroll          start in-stream enrollment
+
+The frame loop lives in :mod:`facegate.pipeline`; this module is the HTTP and
+threading shell around it. Frames stay in memory; nothing is written to disk.
 """
 
 import argparse
 import json
 import re
-import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,23 +24,30 @@ from urllib.parse import urlsplit
 import cv2
 import numpy as np
 
-REPO_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_DIR / "src"))
-
-from facegate.capture import VideoCaptureStream  # noqa: E402
-from facegate.database import FaceDatabase  # noqa: E402
-from facegate.engine import FaceEngine  # noqa: E402
-from facegate.service import FaceGateService  # noqa: E402
-from facegate.tracking import (  # noqa: E402
+from facegate.capture import VideoCaptureStream, parse_camera_source
+from facegate.database import FaceDatabase
+from facegate.engine import DEFAULT_MODEL_NAME, FaceEngine
+from facegate.overlays import (
+    IDLE_COLOR,
+    MATCH_COLOR,
+    TRACKING_COLOR,
+    UNKNOWN_COLOR,
+    draw_face_overlay,
+    draw_status_banner,
+    draw_tracking_boxes,
+)
+from facegate.pipeline import FacePipeline, PresenceSource
+from facegate.tracking import (
     DEFAULT_TRACKING_DELAY,
     TRACKING_PHASE,
     DetectionGate,
-    PresenceTracker,
 )
+
+PAGE_PATH = Path(__file__).with_name("dashboard.html")
 
 
 class Hub:
-    """Latest raw frame, latest annotated JPEG, and stats."""
+    """Latest raw frame, latest annotated JPEG, annotations and status."""
 
     def __init__(self) -> None:
         self.lock = threading.Condition()
@@ -68,11 +77,6 @@ class Hub:
                 self.lock.wait(timeout)
             return self.frame, self.seq
 
-    def set_annotations(self, anns, status: dict) -> None:
-        with self.lock:
-            self.annotations = anns
-            self.status = status
-
     def set_jpeg(self, data: bytes) -> None:
         with self.lock:
             self.jpeg = data
@@ -80,7 +84,7 @@ class Hub:
             self.lock.notify_all()
 
 
-def reader(hub: Hub, camera: str, mirror: bool) -> None:
+def reader(hub: Hub, camera, mirror: bool) -> None:
     fps_t = time.time()
     fps_n = 0
     while not hub.stop:
@@ -122,7 +126,7 @@ def inference(
     threshold: float,
     tracking_delay: float = DEFAULT_TRACKING_DELAY,
     gate: DetectionGate | None = None,
-    tracker: PresenceTracker | None = None,
+    tracker: PresenceSource | None = None,
 ) -> None:
     identities = []
     db = None
@@ -130,11 +134,17 @@ def inference(
     last_seq = -1
     matches_total = 0
     last_match = None
-    infer_ms = 0.0
     faces_seen = 0
-    gate = gate if gate is not None else DetectionGate(tracking_delay)
-    tracker = tracker if tracker is not None else PresenceTracker()
     last_phase = None
+
+    pipeline = FacePipeline(
+        engine=engine,
+        candidates=identities,
+        threshold=threshold,
+        tracking_delay=tracking_delay,
+        gate=gate,
+        tracker=tracker,
+    )
 
     while not hub.stop:
         frame, seq = hub.wait_frame(last_seq)
@@ -142,63 +152,54 @@ def inference(
             continue
         last_seq = seq
 
-        # Each subject gets the warm-up: presence is tracked cheaply, and face
-        # detection only runs once the gate has tracked them for delay_s.
-        present = tracker.detect(frame)
-        gate.update(present)
-        if gate.phase == TRACKING_PHASE and last_phase != TRACKING_PHASE:
-            print(f"[*] Subject acquired — tracking {gate.delay_s:.1f}s before detection.")
-        if gate.detection_active and last_phase != "detection":
-            print("[*] Face detection active.")
-        last_phase = gate.phase
-
+        # Reload the identity set before processing so a rename/delete/enroll
+        # takes effect on this frame, not the next one.
         try:
             with hub.lock:
                 dirty = hub.identities_dirty
                 hub.identities_dirty = False
-            if db is None or dirty or (Path(db_path).exists() and Path(db_path).stat().st_mtime != mtime):
+            db_file = Path(db_path)
+            stale = db_file.exists() and db_file.stat().st_mtime != mtime
+            if db is None or dirty or stale:
                 if db is not None:
                     db.close()
                 identities, db = load_identities(db_path)
-                mtime = Path(db_path).stat().st_mtime if Path(db_path).exists() else None
-        except Exception as exc:  # noqa: BLE001
+                mtime = db_file.stat().st_mtime if db_file.exists() else None
+                pipeline.set_candidates(identities)
+        except Exception:  # noqa: BLE001
             identities = []
             last_match = None
+            pipeline.set_candidates([])
 
-        detecting = gate.detection_active
-        t0 = time.time()
-        faces = engine.detect_faces(frame) if detecting else []
+        result = pipeline.process(frame)
+
+        if result.phase == TRACKING_PHASE and last_phase != TRACKING_PHASE:
+            print(f"[*] Subject acquired — tracking {pipeline.delay_s:.1f}s before detection.")
+        if result.detection_active and last_phase != "detection":
+            print("[*] Face detection active.")
+        last_phase = result.phase
+
         anns = []
         frame_matches = 0
 
-        for face in faces:
+        for index, face in enumerate(result.faces):
             faces_seen += 1
-            label = "Unknown"
-            color = (90, 107, 255)
-            emb = engine.extract_embedding(frame, face)
+            emb = result.embeddings[index]
 
             with hub.lock:
                 job = hub.enroll_job
-            if job is not None and job["state"] == "collecting" and len(faces) == 1:
+            if job is not None and job["state"] == "collecting" and len(result.faces) == 1:
                 now_sample = time.time()
-                if now_sample - job.get("last_sample", 0.0) < 0.6:
-                    pass
-                else:
+                if now_sample - job.get("last_sample", 0.0) >= 0.6:
                     with hub.lock:
                         job["embeddings"].append(emb)
                         job["collected"] = len(job["embeddings"])
                         job["last_sample"] = now_sample
                         ready = job["collected"] >= job["needed"]
                     if ready and db is not None:
-                        mean = np.mean(job["embeddings"], axis=0)
-                        norm = np.linalg.norm(mean)
-                        if norm > 1e-12:
-                            mean = mean / norm
                         try:
-                            record = db.save_identity(
-                                name=job["name"],
-                                embedding=mean,
-                                meta={"samples_collected": job["collected"]},
+                            record = db.save_identity_from_samples(
+                                job["name"], job["embeddings"]
                             )
                         except Exception as exc:  # noqa: BLE001
                             with hub.lock:
@@ -206,31 +207,31 @@ def inference(
                                 job["error"] = f"could not save identity: {exc}"
                         else:
                             identities = db.list_identities()
+                            pipeline.set_candidates(identities)
                             with hub.lock:
                                 job["state"] = "done"
                                 job["identity_id"] = record.id
 
-            result = engine.match(emb, identities, threshold=threshold)
-            if result is not None:
+            match = result.matches[index]
+            if match is not None:
                 matches_total += 1
                 frame_matches += 1
                 last_match = {
-                    "name": result.identity.name,
-                    "score": round(result.score, 4),
+                    "name": match.identity.name,
+                    "score": round(match.score, 4),
                     "time": time.strftime("%H:%M:%S"),
                 }
-                label = f"{result.identity.name}  {result.score:.2f}"
-                color = (79, 255, 212)
+                label = f"{match.identity.name}  {match.score:.2f}"
+                color = MATCH_COLOR
+            else:
+                label = "Unknown"
+                color = UNKNOWN_COLOR
             anns.append((face, label, color))
-
-        infer_ms = (time.time() - t0) * 1000.0 if detecting else 0.0
 
         with hub.lock:
             hub.annotations = anns
             hub.tracking_boxes = (
-                list(getattr(tracker, "boxes", []))
-                if gate.phase == TRACKING_PHASE
-                else []
+                pipeline.tracking_boxes if result.phase == TRACKING_PHASE else []
             )
             job_view = None
             if hub.enroll_job is not None:
@@ -251,14 +252,14 @@ def inference(
                 "state": "live",
                 "model": engine.model_name,
                 "device": engine.active_device,
-                "threshold": threshold,
+                "threshold": pipeline.threshold,
                 "identities": len(identities),
-                "faces": len(faces),
-                **gate.snapshot(),
+                "faces": len(result.faces),
+                **pipeline.snapshot(),
                 "faces_total": faces_seen,
                 "matches_total": matches_total,
                 "frame_matches": frame_matches,
-                "infer_ms": round(infer_ms, 1),
+                "infer_ms": round(result.infer_ms, 1),
                 "last_match": last_match,
                 "enroll": job_view,
                 "identity_names": [getattr(i, "name", "?") for i in identities][:24],
@@ -299,23 +300,18 @@ def display(hub: Hub, jpeg_quality: int) -> None:
             tracking_remaining = hub.status.get("tracking_remaining_s", 0.0)
 
         for face, label, color in anns:
-            FaceGateService._draw_face_overlay(frame, face, label, color)
+            draw_face_overlay(frame, face, label, color)
 
-        for bx, by, bw, bh in boxes:
-            cv2.rectangle(
-                frame, (bx, by), (bx + bw, by + bh), (255, 180, 84), 2
-            )
+        draw_tracking_boxes(frame, boxes)
 
         if phase == TRACKING_PHASE:
-            FaceGateService._draw_status_banner(
+            draw_status_banner(
                 frame,
                 f"Tracking | detection in {float(tracking_remaining):.1f}s",
-                (255, 180, 84),
+                TRACKING_COLOR,
             )
         elif phase == "idle":
-            FaceGateService._draw_status_banner(
-                frame, "Awaiting subject", (140, 140, 140)
-            )
+            draw_status_banner(frame, "Awaiting subject", IDLE_COLOR)
 
         frames += 1
         now = time.time()
@@ -329,9 +325,6 @@ def display(hub: Hub, jpeg_quality: int) -> None:
         ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), jpeg_quality])
         if ok:
             hub.set_jpeg(buf.tobytes())
-
-
-PAGE = (Path(__file__).resolve().parent / "live_view.html").read_text(encoding="utf-8")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -482,26 +475,61 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--camera", default="http://127.0.0.1:8080/stream.mjpg")
-    ap.add_argument("--db", default="facegate.db")
-    ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8000)
-    ap.add_argument("--device", default="cpu")
-    ap.add_argument("--model-name", default="buffalo_l")
-    ap.add_argument("--det-size", type=int, default=480)
-    ap.add_argument("--threshold", type=float, default=None)
-    ap.add_argument("--mirror", action="store_true")
-    ap.add_argument("--jpeg-quality", type=int, default=80)
-    ap.add_argument(
+PAGE = PAGE_PATH.read_text(encoding="utf-8")
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register dashboard options on ``parser`` (shared with the CLI)."""
+    parser.add_argument(
+        "--camera",
+        type=parse_camera_source,
+        default="http://127.0.0.1:8095/stream.mjpg",
+        help="Camera index, path or MJPEG URL (default: the Pi tunnel on port 8095).",
+    )
+    parser.add_argument("--db", default="facegate.db", help="SQLite database path.")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (loopback by default).")
+    parser.add_argument("--port", type=int, default=8000, help="HTTP port (default: 8000).")
+    parser.add_argument(
+        "--device",
+        choices=["auto", "cpu", "gpu"],
+        default="auto",
+        help="Inference hardware device (default: auto).",
+    )
+    parser.add_argument(
+        "-m",
+        "--model-name",
+        default=DEFAULT_MODEL_NAME,
+        help=f"InsightFace model pack (default: {DEFAULT_MODEL_NAME}).",
+    )
+    parser.add_argument(
+        "--det-size",
+        type=int,
+        default=480,
+        help="Square detector input size in pixels (default: 480).",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=None,
+        help="Cosine similarity threshold (default: the engine's calibrated value).",
+    )
+    parser.add_argument("--mirror", action="store_true", help="Mirror the camera horizontally.")
+    parser.add_argument(
+        "--jpeg-quality",
+        type=int,
+        default=80,
+        help="JPEG quality for the annotated stream (default: 80).",
+    )
+    parser.add_argument(
         "--tracking-delay",
         type=float,
         default=DEFAULT_TRACKING_DELAY,
         help="Seconds each subject is tracked before detection starts (default: 3.0, 0 disables).",
     )
-    args = ap.parse_args()
 
+
+def run(args: argparse.Namespace) -> int:
+    """Start the dashboard with a parsed argument namespace."""
     engine = FaceEngine(
         device=args.device,
         model_name=args.model_name,
@@ -516,14 +544,18 @@ def main() -> int:
     hub = Hub()
     threads = [
         threading.Thread(target=reader, args=(hub, args.camera, args.mirror), daemon=True),
-        threading.Thread(target=inference, args=(hub, engine, args.db, threshold, args.tracking_delay), daemon=True),
+        threading.Thread(
+            target=inference,
+            args=(hub, engine, str(args.db), threshold, args.tracking_delay),
+            daemon=True,
+        ),
         threading.Thread(target=display, args=(hub, args.jpeg_quality), daemon=True),
     ]
-    for t in threads:
-        t.start()
+    for thread in threads:
+        thread.start()
 
     Handler.hub = hub
-    Handler.db_path = args.db
+    Handler.db_path = str(args.db)
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"[+] Dashboard: http://{args.host}:{args.port}")
     try:
@@ -534,6 +566,12 @@ def main() -> int:
         hub.stop = True
         server.server_close()
     return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="FaceGate live dashboard")
+    add_arguments(parser)
+    return run(parser.parse_args(argv))
 
 
 if __name__ == "__main__":

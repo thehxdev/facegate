@@ -14,6 +14,14 @@ def is_network_source(source: int | str) -> bool:
     return isinstance(source, str) and source.lower().startswith(NETWORK_SOURCE_PREFIXES)
 
 
+def parse_camera_source(val: str) -> int | str:
+    """Parse a CLI camera value as an integer index when possible, else a path/URL."""
+    try:
+        return int(val)
+    except ValueError:
+        return val
+
+
 def parse_flip_mode(val: Optional[int | str | bool]) -> Optional[int]:
     """Parse flip mode into OpenCV flip code (1: horizontal, 0: vertical, -1: both) or None."""
     if val is None or val is False:

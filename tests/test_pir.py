@@ -6,6 +6,7 @@ from facegate.pir import (
     ACTIVE,
     IDLE,
     WARMING,
+    CameraConfig,
     MotionSession,
     PirConfig,
 )
@@ -220,3 +221,29 @@ def test_snapshot_reports_what_the_dashboard_needs():
     assert snap["config"]["gpio_pin"] == 17
     assert "warmup_remaining" in snap
     json.dumps(snap)
+
+
+# -- camera config ------------------------------------------------------
+
+
+def test_camera_config_defaults_when_file_is_missing(tmp_path):
+    cfg = CameraConfig.load(tmp_path / "nope.json")
+
+    assert cfg.width == 640
+    assert cfg.height == 480
+    assert cfg.fps == 30
+    assert cfg.http_port == 8095
+
+
+def test_camera_config_reads_the_camera_block(tmp_path):
+    path = tmp_path / "facegate.json"
+    path.write_text(
+        json.dumps({"camera": {"width": 1280, "fps": 15, "http_port": 9000}})
+    )
+
+    cfg = CameraConfig.load(path)
+
+    assert cfg.width == 1280
+    assert cfg.fps == 15
+    assert cfg.http_port == 9000
+    assert cfg.jpeg_quality == 72  # unspecified keys keep their defaults

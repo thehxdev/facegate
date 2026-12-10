@@ -1,5 +1,3 @@
-import os
-import urllib.request
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,11 +15,9 @@ from insightface.utils import face_align
 from facegate.cuda_utils import get_active_device_name, resolve_execution_providers
 from facegate.database import IdentityRecord
 from facegate.model_manager import (
-    OPENCV_SFACE_URL,
-    OPENCV_YUNET_URL,
+    ensure_opencv_models,
     get_default_models_dir,
     get_models_root,
-    get_model_catalog,
 )
 
 
@@ -66,9 +62,14 @@ DEFAULT_MODEL_NAME = "antelopev2_34g"
 
 
 def resolve_model_name(requested_name: str = DEFAULT_MODEL_NAME, root_dir: Optional[Path] = None) -> str:
-    """Resolve model pack name, falling back gracefully if hybrid pack is missing."""
+    """Resolve a model pack name, falling back to the best installed pack.
+
+    Model installation/assembly belongs to :mod:`facegate.model_manager`; this
+    function only inspects what is on disk, so constructing an engine never
+    mutates the models directory.
+    """
     base_dir = root_dir if root_dir is not None else get_default_models_dir()
-    if requested_name != "antelopev2_34g":
+    if requested_name != DEFAULT_MODEL_NAME:
         return requested_name
 
     # InsightFace's FaceAnalysis(root=...) appends "models", so packs may live
@@ -85,35 +86,15 @@ def resolve_model_name(requested_name: str = DEFAULT_MODEL_NAME, root_dir: Optio
                 return candidate
         return None
 
-    target_dir = pack_dir(requested_name)
-    if target_dir and (target_dir / "det_34g.onnx").exists() and (target_dir / "glintr100.onnx").exists():
-        return "antelopev2_34g"
+    def complete(name: str, *files: str) -> bool:
+        directory = pack_dir(name)
+        return directory is not None and all((directory / f).exists() for f in files)
 
-    # Auto-assemble if components are available
-    antelope = pack_dir("antelopev2")
-    scrfd = next((root / "scrfd_34g_kps.onnx" for root in roots if (root / "scrfd_34g_kps.onnx").is_file()), None)
-    if antelope is not None and scrfd is not None:
-        try:
-            target_dir = antelope.parent / requested_name
-            target_dir.mkdir(parents=True, exist_ok=True)
-            import shutil
-
-            for fname in ["glintr100.onnx", "2d106det.onnx", "1k3d68.onnx", "genderage.onnx"]:
-                src = antelope / fname
-                dest = target_dir / fname
-                if src.exists() and not dest.exists():
-                    shutil.copy2(src, dest)
-            if not (target_dir / "det_34g.onnx").exists():
-                shutil.copy2(scrfd, target_dir / "det_34g.onnx")
-            return "antelopev2_34g"
-        except Exception:
-            pass
-
-    # Installed fallbacks
-    buffalo = pack_dir("buffalo_34g")
-    if buffalo and (buffalo / "det_34g.onnx").exists():
+    if complete(DEFAULT_MODEL_NAME, "det_34g.onnx", "glintr100.onnx"):
+        return DEFAULT_MODEL_NAME
+    if complete("buffalo_34g", "det_34g.onnx"):
         return "buffalo_34g"
-    if antelope is not None and (antelope / "glintr100.onnx").exists():
+    if complete("antelopev2", "glintr100.onnx"):
         return "antelopev2"
     return "buffalo_l"
 
@@ -170,17 +151,12 @@ class FaceEngine:
 
         elif self.backend == "opencv":
             self.model_name = "opencv-yunet-sface"
-            det_p = (
-                Path(opencv_detector_path)
-                if opencv_detector_path
-                else Path("models/face_detection_yunet_2023mar.onnx")
-            )
-            rec_p = (
-                Path(opencv_recognizer_path)
-                if opencv_recognizer_path
-                else Path("models/face_recognition_sface_2021dec.onnx")
-            )
-            self._ensure_opencv_models(det_p, rec_p)
+            det_p = Path(opencv_detector_path) if opencv_detector_path else None
+            rec_p = Path(opencv_recognizer_path) if opencv_recognizer_path else None
+            if det_p is None or rec_p is None:
+                default_det, default_rec = ensure_opencv_models()
+                det_p = det_p or default_det
+                rec_p = rec_p or default_rec
             self.detector = cv2.FaceDetectorYN.create(
                 str(det_p),
                 "",
@@ -193,13 +169,6 @@ class FaceEngine:
             self.default_threshold = 0.363
         else:
             raise ValueError(f"Unsupported backend '{backend}'. Choose 'insightface' or 'opencv'.")
-
-    def _ensure_opencv_models(self, det_p: Path, rec_p: Path) -> None:
-        det_p.parent.mkdir(parents=True, exist_ok=True)
-        if not det_p.exists():
-            urllib.request.urlretrieve(OPENCV_YUNET_URL, det_p)
-        if not rec_p.exists():
-            urllib.request.urlretrieve(OPENCV_SFACE_URL, rec_p)
 
     @property
     def active_device(self) -> str:

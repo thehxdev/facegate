@@ -15,7 +15,7 @@ from facegate.engine import FaceEngine  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8080/stream.mjpg")
+    ap.add_argument("--url", default="http://127.0.0.1:8095/stream.mjpg")
     ap.add_argument("--seconds", type=float, default=10.0)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--min-confidence", type=float, default=0.8)

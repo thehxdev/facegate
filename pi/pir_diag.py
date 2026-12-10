@@ -18,10 +18,17 @@ Exit codes: 0 ok, 1 no transitions seen (sensor may be dead or nobody moved),
 """
 
 import argparse
-import os
 import re
 import sys
 import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+if not (HERE / "pir.py").exists():
+    sys.path.insert(0, str(HERE.parent / "src" / "facegate"))
+
+from pir import PirConfig  # noqa: E402
 
 try:
     import RPi.GPIO as GPIO
@@ -42,11 +49,17 @@ def cpu_jiffies():
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="HC-SR501 diagnostic")
-    ap.add_argument("--pin", type=int, default=PIN, help="BCM pin (default 17)")
-    ap.add_argument("--warmup", type=float, default=60.0, help="stabilisation seconds")
+    ap.add_argument("--config", default=str(HERE / "config.json"))
+    ap.add_argument("--pin", type=int, default=None, help=f"BCM pin (default: config, {PIN})")
+    ap.add_argument("--warmup", type=float, default=None, help="stabilisation seconds")
     ap.add_argument("--duration", type=float, default=90.0, help="monitor seconds")
-    ap.add_argument("--debounce-ms", type=int, default=100)
+    ap.add_argument("--debounce-ms", type=int, default=None)
     args = ap.parse_args()
+
+    cfg = PirConfig.load(args.config)
+    args.pin = args.pin if args.pin is not None else cfg.gpio_pin
+    args.warmup = args.warmup if args.warmup is not None else cfg.warmup_seconds
+    args.debounce_ms = args.debounce_ms if args.debounce_ms is not None else cfg.debounce_ms
 
     events = []
 

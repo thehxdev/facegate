@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from facegate.database import IdentityRecord
-from facegate.engine import DetectedFace, FaceEngine, MatchResult, MultiCropFeatures
+from facegate.engine import DetectedFace, FaceEngine, MultiCropFeatures
 
 
 @pytest.fixture(scope="module")

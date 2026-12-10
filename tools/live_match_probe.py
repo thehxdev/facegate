@@ -5,8 +5,6 @@ import argparse
 import sys
 from pathlib import Path
 
-import numpy as np
-
 REPO_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_DIR / "src"))
 
@@ -17,7 +15,7 @@ from facegate.engine import FaceEngine  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--url", default="http://127.0.0.1:8080/stream.mjpg")
+    ap.add_argument("--url", default="http://127.0.0.1:8095/stream.mjpg")
     ap.add_argument("--db", required=True)
     ap.add_argument("--frames", type=int, default=20)
     ap.add_argument("--device", default="cpu")
@@ -44,9 +42,7 @@ def main() -> int:
             for person in people:
                 if person.embedding.size != emb.size:
                     continue
-                sim = float(np.dot(emb, person.embedding) / (
-                    np.linalg.norm(emb) * np.linalg.norm(person.embedding) + 1e-12
-                ))
+                sim = engine.compute_similarity(emb, person.embedding)
                 print(
                     f"face_score={face.score:.3f} bbox={face.bbox} "
                     f"similarity[{person.name}]={sim:.4f}",

@@ -10,15 +10,18 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-WORK_DIR="$(cd "${REPO_DIR}/.." && pwd)"
+WORK_DIR="${FACE_GATE_WORK_DIR:-$(cd "${REPO_DIR}/.." && pwd)}"
 
 PI_HOST="${PI_HOST:-pi@raspberrypi.local}"
 DASH_PORT="${DASH_PORT:-8000}"
 # Port 8080 is unusable on this Pi: bind() fails with EADDRINUSE even though no
 # socket is visible in ss, and ffmpeg then never opens its listen socket.
 STREAM_PORT="${STREAM_PORT:-8095}"
+MODEL_NAME="${MODEL_NAME:-antelopev2_34g}"
+DET_SIZE="${DET_SIZE:-480}"
 
 export FACE_GATE_MODELS_ROOT="${FACE_GATE_MODELS_ROOT:-${WORK_DIR}/models/insightface}"
+export PYTHONPATH="${REPO_DIR}/src${PYTHONPATH:+:${PYTHONPATH}}"
 
 echo "[*] GPU check"
 if "${REPO_DIR}/.venv/bin/python" - <<'PY'
@@ -82,7 +85,7 @@ if ! link_ok; then
 fi
 
 echo "[*] Dashboard on http://127.0.0.1:${DASH_PORT} (device=${DEVICE}, stream=${STREAM_PORT})"
-exec "${REPO_DIR}/.venv/bin/python" "${REPO_DIR}/server/dashboard/live_view.py" \
+exec "${REPO_DIR}/.venv/bin/python" -m facegate dashboard \
     --camera "http://127.0.0.1:${STREAM_PORT}/stream.mjpg" \
     --db "${WORK_DIR}/state/facegate.db" \
-    --model-name buffalo_l --det-size 480 --port "${DASH_PORT}" --device "${DEVICE}"
+    --model-name "${MODEL_NAME}" --det-size "${DET_SIZE}" --port "${DASH_PORT}" --device "${DEVICE}"
