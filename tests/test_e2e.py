@@ -8,6 +8,15 @@ from facegate.engine import DetectedFace, FaceEngine, MatchResult
 from facegate.service import FaceGateService
 
 
+class AlwaysPresent:
+    """Presence tracker stand-in for tests that are not about the warm-up."""
+
+    boxes: list = []
+
+    def detect(self, frame) -> bool:
+        return True
+
+
 def test_end_to_end_enrollment_and_matching(tmp_path):
     """Verify complete enrollment and recognition lifecycle end-to-end."""
     db_file = tmp_path / "e2e.db"
@@ -54,6 +63,10 @@ def test_end_to_end_enrollment_and_matching(tmp_path):
         show_preview=False,
         once=True,
         on_match_callback=lambda m: matches.append(m),
+        # This test covers the enrollment -> match path; the 3 s tracking
+        # warm-up is exercised in test_tracking.py and test_dashboard.py.
+        tracking_delay=0.0,
+        presence_tracker=AlwaysPresent(),
     )
 
     assert len(matches) == 1

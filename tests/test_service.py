@@ -6,6 +6,7 @@ from facegate.capture import MockCaptureStream
 from facegate.database import FaceDatabase
 from facegate.engine import DetectedFace, FaceEngine, MatchResult
 from facegate.service import FaceGateService
+from facegate.tracking import DetectionGate
 
 
 @pytest.fixture
@@ -91,6 +92,8 @@ def test_service_recognize_match(in_memory_db, mock_engine):
         once=True,
         on_match_callback=on_match,
         max_frames=5,
+        tracking_delay=0.0,  # detection from the first frame
+        presence_tracker=ScriptedPresence(default=True),
     )
 
     assert count == 1
@@ -138,3 +141,138 @@ def test_service_live_mirror_toggle(in_memory_db, mock_engine, monkeypatch):
 
     # Key 'm' was handled and toggled flip_mode to 1
     assert stream.flip_mode == 1
+
+
+class SteppingClock:
+    """Clock that only moves when the stream hands out a frame."""
+
+    def __init__(self, step: float) -> None:
+        self.now = 0.0
+        self.step = step
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self) -> None:
+        self.now += self.step
+
+
+class SteppingStream(MockCaptureStream):
+    """MockCaptureStream that advances a fake clock once per consumed frame."""
+
+    def __init__(self, frames, clock: SteppingClock) -> None:
+        super().__init__(frames=frames)
+        self.clock = clock
+
+    def stream_frames(self, max_frames=None):
+        for frame in super().stream_frames(max_frames=max_frames):
+            yield frame
+            self.clock.advance()
+
+
+def _seed_identity(db):
+    embedding = np.ones(512, dtype=np.float32)
+    embedding /= np.linalg.norm(embedding)
+    return db.save_identity("Tracked", embedding)
+
+
+class ScriptedPresence:
+    """Presence tracker stand-in: one scripted signal per frame."""
+
+    def __init__(self, script=None, default: bool = True) -> None:
+        self.script = list(script or [])
+        self.default = default
+        self.boxes = []
+        self.calls = 0
+
+    def detect(self, frame) -> bool:
+        self.calls += 1
+        if self.script:
+            return self.script.pop(0)
+        return self.default
+
+
+def test_service_tracks_before_enabling_detection(in_memory_db, mock_engine):
+    _seed_identity(in_memory_db)
+    clock = SteppingClock(step=0.5)
+    gate = DetectionGate(delay_s=3.0, clock=clock)
+    frames = [np.zeros((64, 64, 3), dtype=np.uint8) for _ in range(10)]
+
+    detect_times = []
+
+    def detect(frame):
+        detect_times.append(clock.now)
+        return []
+
+    mock_engine.detect_faces.side_effect = detect
+    service = FaceGateService(db=in_memory_db, engine=mock_engine)
+
+    service.recognize(
+        stream=SteppingStream(frames, clock),
+        show_preview=False,
+        tracking_gate=gate,
+        presence_tracker=ScriptedPresence(default=True),
+    )
+
+    # Frames arrive at t = 0, 0.5, ... 4.5; the first 3 s must stay detection-free.
+    assert detect_times, "detection never started after the tracking warm-up"
+    assert min(detect_times) >= 3.0
+    assert gate.detection_active is True
+
+
+def test_service_detects_immediately_when_tracking_delay_is_zero(in_memory_db, mock_engine):
+    _seed_identity(in_memory_db)
+    clock = SteppingClock(step=0.5)
+    frames = [np.zeros((64, 64, 3), dtype=np.uint8) for _ in range(4)]
+    detect_times = []
+
+    def detect(frame):
+        detect_times.append(clock.now)
+        return []
+
+    mock_engine.detect_faces.side_effect = detect
+    service = FaceGateService(db=in_memory_db, engine=mock_engine)
+
+    service.recognize(
+        stream=SteppingStream(frames, clock),
+        show_preview=False,
+        tracking_delay=0.0,
+        presence_tracker=ScriptedPresence(default=True),
+    )
+
+    assert detect_times == [0.0, 0.5, 1.0, 1.5]
+
+
+def test_service_waits_again_for_the_next_subject(in_memory_db, mock_engine):
+    """Presence for 3.5 s, then gone, then a new subject: the warm-up restarts."""
+    _seed_identity(in_memory_db)
+    clock = SteppingClock(step=0.5)
+    gate = DetectionGate(delay_s=3.0, clock=clock)
+
+    # 8 present frames (t=0..3.5), 9 absent (t=4.0..8.0), 8 present (t=8.5..12.0)
+    script = [True] * 8 + [False] * 9 + [True] * 8
+    frames = [np.zeros((64, 64, 3), dtype=np.uint8) for _ in script]
+
+    detect_times = []
+
+    def detect(frame):
+        detect_times.append(clock.now)
+        return []
+
+    mock_engine.detect_faces.side_effect = detect
+    service = FaceGateService(db=in_memory_db, engine=mock_engine)
+
+    service.recognize(
+        stream=SteppingStream(frames, clock),
+        show_preview=False,
+        tracking_gate=gate,
+        presence_tracker=ScriptedPresence(script),
+    )
+
+    first_run = [t for t in detect_times if t < 6.0]
+    second_run = [t for t in detect_times if t >= 6.0]
+
+    assert first_run and min(first_run) >= 3.0
+    assert second_run and min(second_run) >= 11.5, (
+        f"second subject was detected without the 3 s warm-up: {second_run}"
+    )

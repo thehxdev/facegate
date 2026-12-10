@@ -11,6 +11,7 @@ from facegate.model_manager import (
     install_model,
 )
 from facegate.service import FaceGateService
+from facegate.tracking import DEFAULT_TRACKING_DELAY
 
 
 def _parse_camera_arg(val: str) -> int | str:
@@ -41,7 +42,7 @@ def print_available_models() -> int:
     print(f"{'MODEL PACK':<16} | {'BACKEND':<12} | {'DETECTION':<24} | {'RECOGNITION':<26} | {'STATUS'}")
     print("=" * 105)
     for m in catalog:
-        status = "Installed" if m["installed"] else "Not Installed (run ./scripts/download_heavy_models.sh)"
+        status = "Installed" if m["installed"] else "Not Installed (run ./tools/download_heavy_models.sh)"
         print(
             f"{m['name']:<16} | {m['backend']:<12} | {m['detector']:<24} | "
             f"{m['recognizer']:<26} | {status}"
@@ -255,6 +256,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
         help="Seconds to wait between reconnect attempts (default: 1.0).",
     )
+    rec_parser.add_argument(
+        "--tracking-delay",
+        type=float,
+        default=DEFAULT_TRACKING_DELAY,
+        help="Seconds each subject is tracked before detection starts (default: 3.0, 0 disables).",
+    )
 
     # 3. List subcommand
     list_parser = subparsers.add_parser(
@@ -433,6 +440,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         show_preview=not args.headless,
                         once=args.once,
                         max_frames=args.max_frames,
+                        tracking_delay=args.tracking_delay,
                     )
                     return 0 if matches > 0 else 1
 

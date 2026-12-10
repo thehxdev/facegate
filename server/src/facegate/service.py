@@ -8,6 +8,12 @@ import numpy as np
 from facegate.capture import BaseCaptureStream
 from facegate.database import FaceDatabase, IdentityRecord
 from facegate.engine import DetectedFace, FaceEngine, MatchResult
+from facegate.tracking import (
+    DEFAULT_TRACKING_DELAY,
+    TRACKING_PHASE,
+    DetectionGate,
+    PresenceTracker,
+)
 
 
 class FaceGateService:
@@ -130,6 +136,9 @@ class FaceGateService:
         on_match_callback: Optional[Callable[[MatchResult], None]] = None,
         max_frames: Optional[int] = None,
         window_name: str = "FaceGate - Recognition",
+        tracking_delay: float = DEFAULT_TRACKING_DELAY,
+        tracking_gate: Optional[DetectionGate] = None,
+        presence_tracker: Optional[PresenceTracker] = None,
     ) -> int:
         """Stream frames and perform real-time facial recognition against database."""
         candidates = self.db.list_identities()
@@ -160,11 +169,17 @@ class FaceGateService:
         effective_threshold = (
             threshold if threshold is not None else self.engine.DEFAULT_COSINE_THRESHOLD
         )
+        gate = tracking_gate if tracking_gate is not None else DetectionGate(tracking_delay)
+        tracker = presence_tracker if presence_tracker is not None else PresenceTracker()
         print(f"[*] Starting facial recognition...")
         device_name = getattr(self.engine, "active_device", "CPU")
         print(f"[*] Active device: {device_name}")
         print(f"[*] Known database identities: {len(candidates)}")
         print(f"[*] Match threshold (cosine similarity): {effective_threshold:.3f}")
+        print(
+            f"[*] Per-subject warm-up: each subject is tracked for "
+            f"{gate.delay_s:.1f}s before detection starts."
+        )
         if show_preview:
             print("[*] Controls: 'm' / 'f' to toggle mirror flip, 'q' / ESC to exit.\n")
         else:
@@ -176,8 +191,10 @@ class FaceGateService:
 
         try:
             for frame in stream.stream_frames(max_frames=max_frames):
+                present = tracker.detect(frame)
+                gate.update(present)
                 display_frame = frame.copy() if show_preview else None
-                faces = self.engine.detect_faces(frame)
+                faces = self.engine.detect_faces(frame) if gate.detection_active else []
 
                 frame_had_match = False
                 for face in faces:
@@ -215,10 +232,26 @@ class FaceGateService:
                             self._draw_face_overlay(display_frame, face, "Unknown", (0, 0, 255))
 
                 if show_preview and display_frame is not None:
-                    status_text = (
-                        f"Active | Faces: {len(faces)} | Matches: {match_count}"
-                    )
-                    self._draw_status_banner(display_frame, status_text, (255, 255, 255))
+                    if gate.detection_active:
+                        status_text = (
+                            f"Active | Faces: {len(faces)} | Matches: {match_count}"
+                        )
+                        status_color = (255, 255, 255)
+                    elif gate.phase == TRACKING_PHASE:
+                        status_text = f"Tracking | detection in {gate.remaining():.1f}s"
+                        status_color = (255, 180, 84)  # Amber
+                        for bx, by, bw, bh in getattr(tracker, "boxes", []):
+                            cv2.rectangle(
+                                display_frame,
+                                (bx, by),
+                                (bx + bw, by + bh),
+                                status_color,
+                                2,
+                            )
+                    else:
+                        status_text = "Awaiting subject"
+                        status_color = (140, 140, 140)
+                    self._draw_status_banner(display_frame, status_text, status_color)
                     cv2.imshow(window_name, display_frame)
                     preview_active = True
                     key = cv2.waitKey(1) & 0xFF

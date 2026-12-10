@@ -31,6 +31,18 @@ def test_cli_recognize_arg_parsing():
     assert args.det_size == (1280, 1280)
 
 
+def test_cli_recognize_tracking_delay_defaults_to_three_seconds():
+    parser = build_parser()
+    args = parser.parse_args(["recognize"])
+    assert args.tracking_delay == pytest.approx(3.0)
+
+
+def test_cli_recognize_tracking_delay_override():
+    parser = build_parser()
+    args = parser.parse_args(["recognize", "--tracking-delay", "0"])
+    assert args.tracking_delay == 0.0
+
+
 def test_cli_list_arg_parsing():
     parser = build_parser()
     args = parser.parse_args(["list", "--db", "custom.db"])
