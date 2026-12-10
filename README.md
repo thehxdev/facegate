@@ -2,6 +2,20 @@
 
 A high-accuracy, multi-region facial recognition system in Python powered by scaled deep convolutional networks (InsightFace `buffalo_l` ResNet-50 ArcFace + SCRFD 10G) with SQLite persistence and dual CPU/GPU hardware acceleration.
 
+## Project layout
+
+| Directory | What lives there |
+|---|---|
+| [`server/`](server/) | laptop/server side: the `facegate` package (capture, engine, tracking, PIR state machine, CLI) and the dashboard |
+| [`pi/`](pi/) | everything that runs on the Raspberry Pi: PIR gate daemon, hardware diagnostic, legacy MJPEG sender |
+| [`pi-config/`](pi-config/) | configuration you apply on the Pi (`facegate.json`) + how to deploy and roll back |
+| [`systemd/`](systemd/) | systemd units for both machines and the control scripts (`start_stack.sh`, `pi-camera.sh`, `tunnel_loop.sh`) |
+| [`tools/`](tools/) | developer probes and setup helpers (not needed at runtime) |
+| `tests/` | pytest suite (101 tests) |
+| `models/` | ONNX weights (git-ignored) |
+
+Each directory has its own README with the details.
+
 ## Architecture & Features
 
 The system is organized into modular layers designed for high throughput, minimal heap overhead in hot loops, and strict false-positive suppression:
@@ -34,6 +48,22 @@ $$\mathbf{e}_{\text{fused}} = \frac{\sum w_i \mathbf{\hat{e}}_i}{\|\sum w_i \mat
 - Multi-region ensemble weighting suppresses peripheral distractions.
 - Default cosine similarity threshold is calibrated to **0.45** (where inter-identity similarities are consistently < 0.25).
 
+### 5. Per-Subject Tracking Warm-up (3 s)
+- Detection never starts the instant someone appears. Each subject is first **tracked** for `--tracking-delay` seconds (default **3.0 s**), then detection switches on.
+- Tracking uses cheap signals — YuNet at 320 px for faces already in view plus frame differencing for someone who just walked in — so no identity work happens during the warm-up.
+- When the subject leaves for longer than the 1.5 s grace window the gate resets, so the **next** person goes through the same tracking phase again.
+- The dashboard mirrors the gate exactly: `/status.json` exposes `phase` (`idle` / `tracking` / `detection`), `phase_label`, `detection_active`, and `tracking_remaining_s`, and the HUD shows `AWAITING SUBJECT` → `TRACKING · 2.4s` → `FACE DETECTION ACTIVE`.
+- Logic lives in `facegate.tracking.DetectionGate` (+ `PresenceTracker`); pass `tracking_delay=0.0` to disable the warm-up (used by tests and enrollment flows).
+
+### 6. PIR Motion Gate (HC-SR501)
+- Motion is detected by hardware, not by pixels: an HC-SR501 PIR drives **BCM GPIO17** (physical pin 11) HIGH when it sees movement.
+- The Pi runs `facegate-pir.service` (`pi/pir_gate.py`): while idle the camera is **off** — no libcamera-vid, no frame processing, no polling (idle cost measured at ~0 % CPU).
+- Flow: `idle → GPIO17 rising edge → libcamera-vid starts → MJPEG to the dashboard → recognition → inactivity timeout → camera stops → idle`.
+- `GET /state.json` on the stream port exposes `state` (`warming` / `idle` / `active`), `level`, `camera_running`, session counters and the live config; `GET /stream.mjpg` keeps the multipart contract and replays a placeholder (`pi/idle.jpg`) at 1 fps while armed, so the dashboard stays connected.
+- A HIGH level counts as activity on its own (the sensor holds HIGH after motion), a stuck HIGH is capped by `recognition_timeout_seconds` and then requires a real LOW before re-arming, and repeated motion during an active session never restarts the camera (2 s cooldown on top).
+- Configuration is file-based (`pi-config/facegate.json` → `motion_detection.pir`); nothing is hardcoded. Motion only *starts* recognition — it never authorizes anyone.
+- Deploy/operate: `PI_HOST=pi@… ./systemd/pi-camera.sh start` (PIR backend, default). Rollback to the always-on stream: `MOTION_BACKEND=stream ./systemd/pi-camera.sh start`.
+
 ---
 
 ## Requirements & Setup
@@ -49,12 +79,12 @@ $$\mathbf{e}_{\text{fused}} = \frac{\sum w_i \mathbf{\hat{e}}_i}{\|\sum w_i \mat
 Run the initialization script to sync dependencies, verify CPU/GPU models, and run automated tests:
 
 ```bash
-./scripts/init.sh
+./tools/init.sh
 ```
 
 Dependencies installed via `uv`:
 - `insightface>=2.1`: ResNet-50 ArcFace and SCRFD 10G models
-- `onnxruntime-gpu>=1.32`: ONNX inference runtime supporting CUDA and CPU
+- `onnxruntime-gpu>=1.26,<1.27`: ONNX inference runtime supporting CUDA and CPU (pinned to the CUDA 12.4 line the 550 driver exposes)
 - `nvidia-cudnn-cu12`, `nvidia-cublas-cu12`: Prebuilt CUDA/cuDNN shared runtime libraries
 - `opencv-python>=5.0`: Computer vision utilities and video capture
 - `numpy>=2.4`: Vectorized array and matrix arithmetic
