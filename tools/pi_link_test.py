@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end link test for the FaceGate Pi camera path.
 
-Requires an active link (scripts/pi-camera.sh start). The test:
+Requires an active link (systemd/pi-camera.sh start). The test:
   1. opens the MJPEG URL through VideoCaptureStream,
   2. checks frame shape/dtype and frame rate,
   3. stops the sender mid-stream (simulated connection loss),
