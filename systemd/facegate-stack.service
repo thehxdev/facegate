@@ -1,0 +1,15 @@
+[Unit]
+Description=FaceGate dashboard with Pi camera link
+# The Pi may come back before the network is ready; the restart policy covers it.
+[Service]
+Type=simple
+# %h expands to the invoking user's home; the repo is expected at %h/facegate/repo.
+WorkingDirectory=%h/facegate/repo
+ExecStart=%h/facegate/repo/systemd/start_stack.sh
+Restart=always
+RestartSec=15
+StandardOutput=append:%h/facegate/logs/stack.log
+StandardError=append:%h/facegate/logs/stack.log
+
+[Install]
+WantedBy=default.target
