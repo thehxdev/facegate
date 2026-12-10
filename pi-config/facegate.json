@@ -1,0 +1,24 @@
+{
+  "motion_detection": {
+    "backend": "pir",
+    "pir": {
+      "enabled": true,
+      "gpio_pin": 17,
+      "numbering_mode": "BCM",
+      "active_high": true,
+      "warmup_seconds": 60,
+      "debounce_ms": 100,
+      "cooldown_seconds": 2,
+      "inactivity_timeout_seconds": 10,
+      "recognition_timeout_seconds": 120,
+      "camera_keep_warm": false
+    }
+  },
+  "camera": {
+    "width": 640,
+    "height": 480,
+    "fps": 30,
+    "jpeg_quality": 72,
+    "http_port": 8095
+  }
+}

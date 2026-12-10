@@ -1,0 +1,21 @@
+[Unit]
+Description=FaceGate PIR gate (HC-SR501 on BCM17 triggers camera on demand)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/facegate
+ExecStart=/usr/bin/python3 -u /home/pi/facegate/pir_gate.py --config /home/pi/facegate/config.json --port 8095
+Restart=always
+RestartSec=3
+TimeoutStopSec=15
+KillSignal=SIGTERM
+# Modest priority: the gate is latency sensitive but must not starve the camera.
+Nice=-2
+
+[Install]
+WantedBy=multi-user.target
